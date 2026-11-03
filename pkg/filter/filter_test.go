@@ -163,3 +163,48 @@ func TestApplyFilterChangedToAValue(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyFilter(t *testing.T) {
+	contextData := map[string]interface{}{
+		"data": map[string]interface{}{
+			"metadata": map[string]interface{}{"name": "this-will-trigger-update-1"},
+		},
+	}
+	testcases := map[string]struct {
+		filter string
+		kept   bool
+	}{
+		"empty filter": {
+			filter: "",
+			kept:   true,
+		},
+		"expression is true": {
+			filter: `context.data.metadata.name == "this-will-trigger-update-1"`,
+			kept:   true,
+		},
+		"expression is false": {
+			filter: `context.data.metadata.name == "other"`,
+			kept:   false,
+		},
+		"context matches": {
+			filter: `context: data: metadata: name: =~"this-will-trigger-update-.*"`,
+			kept:   true,
+		},
+		"context does not match": {
+			filter: `context: data: metadata: name: =~"other-.*"`,
+			kept:   false,
+		},
+		"context does not match a concrete value": {
+			filter: `context: data: metadata: name: "other"`,
+			kept:   false,
+		},
+	}
+
+	for name, testcase := range testcases {
+		t.Run(name, func(t *testing.T) {
+			kept, err := ApplyFilter(context.Background(), contextData, testcase.filter)
+			assert.NoError(t, err)
+			assert.Equal(t, testcase.kept, kept)
+		})
+	}
+}
