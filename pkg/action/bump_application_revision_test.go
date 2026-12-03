@@ -45,6 +45,13 @@ func application(name, version string) map[string]interface{} {
 // renderBump compiles the action for a Deployment update without calling the
 // cluster. found stands in for what its kube.#Get or kube.#List would return.
 func renderBump(t *testing.T, properties map[string]interface{}, found ...map[string]interface{}) cue.Value {
+	v, err := compileBump(t, properties, found...)
+	require.NoError(t, err)
+	return v
+}
+
+// compileBump is renderBump, returning the error a job would fail with.
+func compileBump(t *testing.T, properties map[string]interface{}, found ...map[string]interface{}) (cue.Value, error) {
 	cuex.EnableExternalPackageForDefaultCompiler = false
 	b, err := os.ReadFile(bumpDefinition)
 	require.NoError(t, err)
@@ -70,9 +77,10 @@ func renderBump(t *testing.T, properties map[string]interface{}, found ...map[st
 		opts = append(opts, cuex.WithExtraData("get", map[string]interface{}{"$returns": found[0]}))
 	}
 	v, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(context.Background(), def.Spec.Templates["main.cue"], opts...)
-	require.NoError(t, err)
-	require.NoError(t, v.Err())
-	return v
+	if err != nil {
+		return v, err
+	}
+	return v, v.Err()
 }
 
 // bumps returns, for every patch the action would make, the Application's name
@@ -207,17 +215,24 @@ func TestBumpUsesTheNamespaceGiven(t *testing.T) {
 }
 
 // A nameSelector the action cannot act on is an error, not a job that
-// finishes having bumped nothing.
+// finishes having bumped nothing, or one that bumps every Application in the
+// namespace. Each case is given an Application to find, so the error is the
+// refusal and not a search that returned nothing.
 func TestBumpRefusesANameSelectorItCannotUse(t *testing.T) {
-	testcases := map[string]map[string]interface{}{
-		"neither field":    {},
-		"both fields":      {"fromLabel": "app", "matchingLabels": map[string]interface{}{"team": "blue"}},
-		"an unknown field": {"byName": "web"},
+	testcases := map[string]struct {
+		selector map[string]interface{}
+		reason   string
+	}{
+		"neither field":    {selector: map[string]interface{}{}, reason: "nameSelectorNeedsFromLabelOrMatchingLabels"},
+		"both fields":      {selector: map[string]interface{}{"fromLabel": "app", "matchingLabels": map[string]interface{}{"team": "blue"}}, reason: "parameter.nameSelector"},
+		"an unknown field": {selector: map[string]interface{}{"byName": "web"}, reason: "byName: field not allowed"},
+		// No labels to match would select every Application in the namespace.
+		"matchingLabels with no labels": {selector: map[string]interface{}{"matchingLabels": map[string]interface{}{}}, reason: "matchingLabelsNeedsALabel"},
 	}
-	for name, selector := range testcases {
+	for name, tc := range testcases {
 		t.Run(name, func(t *testing.T) {
-			_, err := renderAction(t, bumpDefinition, map[string]interface{}{"namespace": "shop", "nameSelector": selector}, deploymentEvent())
-			assert.Error(t, err)
+			_, err := compileBump(t, map[string]interface{}{"namespace": "shop", "nameSelector": tc.selector}, application("web", "5"))
+			assert.ErrorContains(t, err, tc.reason)
 		})
 	}
 }

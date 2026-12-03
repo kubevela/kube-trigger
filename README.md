@@ -409,9 +409,14 @@ action:
 | --- | --- | --- |
 | `namespace` | no | Namespace of the Applications. The source object's namespace when left out. |
 | `nameSelector.fromLabel` | no | Bump the Application named by this label on the source object. |
-| `nameSelector.matchingLabels` | no | Bump every Application that has these labels. |
+| `nameSelector.matchingLabels` | no | Bump every Application in the namespace that has all of these labels. Needs at least one label. |
 
-A `nameSelector` takes one of `fromLabel` and `matchingLabels`; one with both, or with neither, is an error.
+A `nameSelector` takes one of `fromLabel` and `matchingLabels`; one with both, or with neither, is an error. So is
+`matchingLabels: {}`, which would otherwise select every Application in the namespace.
+
+An Application chosen by name, with no `nameSelector` or with `fromLabel`, must exist: the job fails with a not-found
+error when it does not, on every event. `matchingLabels` that no Application has is not an error, and nothing is
+bumped.
 
 An Application must already carry the annotation, with an integer as its value, as in
 [examples/sample.yaml](examples/sample.yaml). One that does not is left as it is, without an error.

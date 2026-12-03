@@ -27,6 +27,12 @@ spec:
         nameSelectorNeedsFromLabelOrMatchingLabels: true & false
       }
 
+      // matchingLabels with no labels would select every Application in the
+      // namespace. Refuse that too.
+      if parameter.nameSelector != _|_ if parameter.nameSelector.matchingLabels != _|_ if len(parameter.nameSelector.matchingLabels) == 0 {
+        matchingLabelsNeedsALabel: true & false
+      }
+
       // The Applications to bump, as the cluster returns them.
       _apps: [...{...}]
 
@@ -120,7 +126,7 @@ spec:
           // +usage=A label on the source object whose value is the Application's name
           fromLabel!: string
         }) | close({
-          // +usage=Bump every Application carrying these labels
+          // +usage=Bump every Application carrying these labels; at least one label
           matchingLabels!: {...}
         })
       }
