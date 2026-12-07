@@ -346,7 +346,7 @@ action:
 Actions from one trigger run one at a time, in the order their events arrived.
 
 Properties are checked against the action's `parameter` before the action does anything. A property of the wrong type,
-or one that a closed `parameter` does not have, fails the job with nothing done.
+one that a closed `parameter` does not have, or a required one left out fails the job with nothing done.
 
 ### Built-in actions
 
@@ -537,7 +537,7 @@ action:
 ```
 
 Properties are checked against `parameter` before the template runs, so say what a property may be there: `string`,
-`!=""`, `close({...})` to refuse a field you did not declare. A check written elsewhere in the template, as a field that
+`!=""`, `name!: string` for one that must be given, `close({...})` to refuse a field you did not declare. A check written elsewhere in the template, as a field that
 cannot be satisfied, does fail the job, but only at the end: the template's provider calls are made as they are reached.
 Put the same condition on those calls, as
 [bump-application-revision](config/definition/bump-application-revision.yaml) does for an empty `matchingLabels`.
