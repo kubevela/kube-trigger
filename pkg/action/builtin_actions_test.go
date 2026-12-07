@@ -12,6 +12,8 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+SPDX-License-Identifier: Apache-2.0
 */
 
 package action
@@ -61,6 +63,9 @@ func renderAction(t *testing.T, file string, properties, eventContext map[string
 		} `json:"spec"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &def))
+	if err := checkProperties(context.Background(), def.Spec.Templates["main.cue"], properties, eventContext); err != nil {
+		return cue.Value{}, err
+	}
 	v, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(context.Background(), def.Spec.Templates["main.cue"],
 		cuex.WithExtraData("parameter", properties), cuex.WithExtraData("context", eventContext),
 		cuex.DisableResolveProviderFunctions{})
@@ -167,4 +172,39 @@ func TestBuiltinActionsCompile(t *testing.T) {
 		})
 	}
 	assert.Equal(t, len(properties), actions, "a case here has no definition in config/definition")
+}
+
+// A job checks its properties against the action's parameter before it runs
+// the action.
+func TestCheckProperties(t *testing.T) {
+	cuex.EnableExternalPackageForDefaultCompiler = false
+	const template = `parameter: close({
+	name!: string
+	replicas?: int
+	image: string
+})`
+	testcases := map[string]struct {
+		template   string
+		properties interface{}
+		reason     string
+	}{
+		"properties that fit":           {template: template, properties: map[string]interface{}{"name": "web", "replicas": 2}},
+		"a field with no value yet":     {template: template, properties: map[string]interface{}{"name": "web"}},
+		"a property of the wrong type":  {template: template, properties: map[string]interface{}{"name": "web", "replicas": "two"}, reason: "replicas"},
+		"a property that is not there":  {template: template, properties: map[string]interface{}{"name": "web", "replica": 2}, reason: "replica: field not allowed"},
+		"a required property left out":  {template: template, properties: map[string]interface{}{"replicas": 2}, reason: "name: field is required"},
+		"no properties, one required":   {template: template, reason: "name: field is required"},
+		"no properties, none required":  {template: `parameter: {name?: string}`},
+		"an action without a parameter": {template: `greeting: "hello"`},
+	}
+	for name, tc := range testcases {
+		t.Run(name, func(t *testing.T) {
+			err := checkProperties(context.Background(), tc.template, tc.properties, deploymentEvent())
+			if tc.reason == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.reason)
+		})
+	}
 }
