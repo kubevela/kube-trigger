@@ -345,6 +345,9 @@ action:
 
 Actions from one trigger run one at a time, in the order their events arrived.
 
+Properties are checked against the action's `parameter` before the action does anything. A property of the wrong type,
+or one that a closed `parameter` does not have, fails the job with nothing done.
+
 ### Built-in actions
 
 | Type | What it does | Needs |
@@ -411,8 +414,14 @@ action:
 | `nameSelector.fromLabel` | no | Bump the Application named by this label on the source object. |
 | `nameSelector.matchingLabels` | no | Bump every Application in the namespace that has all of these labels. Needs at least one label. |
 
-A `nameSelector` takes one of `fromLabel` and `matchingLabels`; one with both, or with neither, is an error. So is
-`matchingLabels: {}`, which would otherwise select every Application in the namespace.
+The job fails, without bumping anything, when its properties cannot be used:
+
+- A `nameSelector` takes one of `fromLabel` and `matchingLabels`. One with both, or with neither, is an error.
+- `matchingLabels: {}` is an error. It would otherwise select every Application in the namespace.
+- `namespace: ""` is an error. So is leaving `namespace` out when the source object has no namespace, as a
+  cluster-scoped one does not.
+- A source object without the label that `fromLabel` names is an error.
+- A property the action does not have, such as a misspelled one, is an error.
 
 An Application chosen by name, with no `nameSelector` or with `fromLabel`, must exist: the job fails with a not-found
 error when it does not, on every event. `matchingLabels` that no Application has is not an error, and nothing is
@@ -526,6 +535,12 @@ action:
     key: seen-by-trigger
     value: "true"
 ```
+
+Properties are checked against `parameter` before the template runs, so say what a property may be there: `string`,
+`!=""`, `close({...})` to refuse a field you did not declare. A check written elsewhere in the template, as a field that
+cannot be satisfied, does fail the job, but only at the end: the template's provider calls are made as they are reached.
+Put the same condition on those calls, as
+[bump-application-revision](config/definition/bump-application-revision.yaml) does for an empty `matchingLabels`.
 
 The built-in actions in [config/definition](config/definition) are written the same way and are the best examples.
 

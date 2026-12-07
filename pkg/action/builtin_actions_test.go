@@ -63,6 +63,9 @@ func renderAction(t *testing.T, file string, properties, eventContext map[string
 		} `json:"spec"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &def))
+	if err := checkProperties(context.Background(), def.Spec.Templates["main.cue"], properties, eventContext); err != nil {
+		return cue.Value{}, err
+	}
 	v, err := cuex.DefaultCompiler.Get().CompileStringWithOptions(context.Background(), def.Spec.Templates["main.cue"],
 		cuex.WithExtraData("parameter", properties), cuex.WithExtraData("context", eventContext),
 		cuex.DisableResolveProviderFunctions{})

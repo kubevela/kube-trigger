@@ -20,6 +20,7 @@ import (
 	"context"
 	"strconv"
 
+	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/util/template/definition"
 	"github.com/mitchellh/hashstructure/v2"
@@ -89,6 +90,9 @@ func (j *Job) ID() string {
 
 // Run execute action
 func (j *Job) Run(ctx context.Context) error {
+	if err := checkProperties(ctx, j.template, j.properties, j.context); err != nil {
+		return err
+	}
 	v, err := cuex.CompileStringWithOptions(ctx, j.template, cuex.WithExtraData("parameter", j.properties), cuex.WithExtraData("context", j.context))
 	if err != nil {
 		return err
@@ -97,6 +101,26 @@ func (j *Job) Run(ctx context.Context) error {
 		return v.Err()
 	}
 	return nil
+}
+
+// checkProperties refuses properties that do not fit the action's parameter,
+// before the action calls a provider. Compiling the action makes each call as
+// it comes to it and reports an error only at the end. And a property that
+// does not fit reads as one left out, so without this check an action would
+// take its default and act on it before the job failed.
+//
+// It checks the parameter only. What an action refuses in its own template is
+// the action's to guard: see bump-application-revision.
+func checkProperties(ctx context.Context, template string, properties, eventContext any) error {
+	v, err := cuex.CompileStringWithOptions(ctx, template, cuex.WithExtraData("parameter", properties), cuex.WithExtraData("context", eventContext), cuex.DisableResolveProviderFunctions{})
+	if err != nil {
+		return err
+	}
+	parameter := v.LookupPath(cue.ParsePath("parameter"))
+	if !parameter.Exists() {
+		return nil
+	}
+	return parameter.Validate()
 }
 
 // AllowConcurrency returns whether the job allows concurrency.

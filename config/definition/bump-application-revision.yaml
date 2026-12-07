@@ -14,7 +14,8 @@ spec:
 
       // The namespace the Applications are in: the one given, or the source
       // object's. It is settled here, as one value, before it reaches a provider.
-      _namespace: string
+      // An empty one would search every namespace, so it is not a namespace.
+      _namespace: string & !=""
       if parameter.namespace != _|_ {
         _namespace: parameter.namespace
       }
@@ -36,8 +37,10 @@ spec:
       // The Applications to bump, as the cluster returns them.
       _apps: [...{...}]
 
-      // Every Application carrying the given labels.
-      if parameter.nameSelector != _|_ if parameter.nameSelector.matchingLabels != _|_ {
+      // Every Application carrying the given labels. Without a label there is
+      // no search: a job makes each call as it comes to it and reports an error
+      // only at the end, so the refusal above would not stop this one.
+      if parameter.nameSelector != _|_ if parameter.nameSelector.matchingLabels != _|_ if len(parameter.nameSelector.matchingLabels) > 0 {
         list: kube.#List & {
           $params: {
             resource: {
@@ -118,15 +121,15 @@ spec:
         }
       }
 
-      parameter: {
-        // +usage=The namespace of the Applications; the source object's namespace if not set
-        namespace?: string
+      parameter: close({
+        // +usage=The namespace of the Applications, not empty; the source object's namespace if not set
+        namespace?: string & !=""
         // +usage=Which Applications to bump; the one with the source object's name if not set
         nameSelector?: close({
           // +usage=A label on the source object whose value is the Application's name
           fromLabel!: string
         }) | close({
-          // +usage=Bump every Application carrying these labels; at least one label
-          matchingLabels!: {...}
+          // +usage=Bump every Application in the namespace carrying all of these labels; at least one label
+          matchingLabels!: {[string]: string}
         })
-      }
+      })

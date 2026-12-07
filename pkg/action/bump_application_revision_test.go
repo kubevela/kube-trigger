@@ -20,6 +20,7 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"sort"
 	"strings"
@@ -27,8 +28,12 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
+	"github.com/kubevela/pkg/util/singleton"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 )
 
@@ -63,6 +68,12 @@ func compileBump(t *testing.T, properties map[string]interface{}, found ...map[s
 		} `json:"spec"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &def))
+
+	// As a job does, refuse properties that do not fit before compiling the
+	// action. No value comes back, since the action is not compiled.
+	if err := checkProperties(context.Background(), def.Spec.Templates["main.cue"], properties, deploymentEvent()); err != nil {
+		return cue.Value{}, err
+	}
 
 	opts := []cuex.CompileOption{
 		cuex.WithExtraData("parameter", properties),
@@ -216,10 +227,10 @@ func TestBumpUsesTheNamespaceGiven(t *testing.T) {
 	}
 }
 
-// A nameSelector the action cannot act on is an error, not a job that
-// finishes having bumped nothing, or one that bumps every Application in the
-// namespace. Each case is given an Application to find, so the error is the
-// refusal and not a search that returned nothing.
+// A nameSelector the action cannot act on is an error, and the error says
+// why. Each case is given an Application to find, so the error is the refusal
+// and not a search that returned nothing. TestBumpJobRefusedBumpsNothing
+// checks that nothing is bumped on the way to the error.
 func TestBumpRefusesANameSelectorItCannotUse(t *testing.T) {
 	testcases := map[string]struct {
 		selector map[string]interface{}
@@ -245,4 +256,154 @@ func TestBumpANegativeVersion(t *testing.T) {
 	v := renderBump(t, nil, application("web", "-1"))
 
 	assert.Equal(t, map[string]string{"web": "0"}, bumps(t, v))
+}
+
+// runBump runs the action as a job does, for an update of source, against a
+// cluster holding apps. It returns each Application's publishVersion
+// afterwards, by namespace and name, with the job's error.
+func runBump(t *testing.T, source, properties map[string]interface{}, apps ...map[string]interface{}) (map[string]string, error) {
+	cuex.EnableExternalPackageForDefaultCompiler = false
+	b, err := os.ReadFile(bumpDefinition)
+	require.NoError(t, err)
+	var def struct {
+		Spec struct {
+			Templates map[string]string `json:"templates"`
+		} `json:"spec"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &def))
+
+	builder := fake.NewClientBuilder()
+	for _, app := range apps {
+		builder = builder.WithObjects(&unstructured.Unstructured{Object: app})
+	}
+	cli := builder.Build()
+	singleton.KubeClient.Set(cli)
+
+	// A trigger with no properties gives the job none, not a JSON null.
+	var given *runtime.RawExtension
+	if properties != nil {
+		raw, err := json.Marshal(properties)
+		require.NoError(t, err)
+		given = &runtime.RawExtension{Raw: raw}
+	}
+	job := &Job{template: def.Spec.Templates["main.cue"], properties: given, context: source}
+	runErr := job.Run(context.Background())
+
+	list := &unstructured.UnstructuredList{}
+	list.SetAPIVersion("core.oam.dev/v1beta1")
+	list.SetKind("ApplicationList")
+	require.NoError(t, cli.List(context.Background(), list))
+	versions := map[string]string{}
+	for _, app := range list.Items {
+		versions[app.GetNamespace()+"/"+app.GetName()] = app.GetAnnotations()["app.oam.dev/publishVersion"]
+	}
+	return versions, runErr
+}
+
+// in is an Application in the given namespace, with the label team.
+func in(namespace, name, version, team string) map[string]interface{} {
+	app := application(name, version)
+	metadata := app["metadata"].(map[string]interface{})
+	metadata["namespace"] = namespace
+	metadata["labels"] = map[string]interface{}{"team": team}
+	return app
+}
+
+// cluster is the Applications the job tests run against. The source object,
+// deploymentEvent's Deployment, is web in the namespace shop, labelled
+// app=web. There is a web in every namespace, to be bumped by mistake.
+func cluster() []map[string]interface{} {
+	return []map[string]interface{}{
+		in("shop", "web", "5", "blue"), in("shop", "api", "10", "blue"), in("shop", "db", "20", "green"),
+		in("apps", "web", "30", "blue"), in("apps", "api", "40", "blue"),
+	}
+}
+
+// untouched is the cluster's versions as they start.
+func untouched() map[string]string {
+	return map[string]string{"shop/web": "5", "shop/api": "10", "shop/db": "20", "apps/web": "30", "apps/api": "40"}
+}
+
+// A job bumps the Applications its selector chooses, in the namespace it is
+// given or the source object's, and no others.
+func TestBumpJobBumpsOnlyWhatItSelects(t *testing.T) {
+	blue := map[string]interface{}{"matchingLabels": map[string]interface{}{"team": "blue"}}
+	testcases := map[string]struct {
+		properties map[string]interface{}
+		bumped     map[string]string
+	}{
+		"by name":                               {properties: nil, bumped: map[string]string{"shop/web": "6"}},
+		"by name, in a namespace":               {properties: map[string]interface{}{"namespace": "apps"}, bumped: map[string]string{"apps/web": "31"}},
+		"by a label":                            {properties: map[string]interface{}{"nameSelector": map[string]interface{}{"fromLabel": "app"}}, bumped: map[string]string{"shop/web": "6"}},
+		"by a label, in a namespace":            {properties: map[string]interface{}{"namespace": "apps", "nameSelector": map[string]interface{}{"fromLabel": "app"}}, bumped: map[string]string{"apps/web": "31"}},
+		"by matching labels":                    {properties: map[string]interface{}{"nameSelector": blue}, bumped: map[string]string{"shop/web": "6", "shop/api": "11"}},
+		"by matching labels, in a namespace":    {properties: map[string]interface{}{"namespace": "apps", "nameSelector": blue}, bumped: map[string]string{"apps/web": "31", "apps/api": "41"}},
+		"by matching labels no Application has": {properties: map[string]interface{}{"nameSelector": map[string]interface{}{"matchingLabels": map[string]interface{}{"team": "red"}}}, bumped: nil},
+	}
+	for name, tc := range testcases {
+		t.Run(name, func(t *testing.T) {
+			want := untouched()
+			for app, version := range tc.bumped {
+				want[app] = version
+			}
+			got, err := runBump(t, deploymentEvent(), tc.properties, cluster()...)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A job that cannot use its properties fails having bumped nothing. A job
+// makes each call as it comes to it and reports an error only at the end, so
+// the error alone does not show that.
+func TestBumpJobRefusedBumpsNothing(t *testing.T) {
+	blue := map[string]interface{}{"matchingLabels": map[string]interface{}{"team": "blue"}}
+	testcases := map[string]map[string]interface{}{
+		"a nameSelector with neither field":    {"nameSelector": map[string]interface{}{}},
+		"a nameSelector with both fields":      {"nameSelector": map[string]interface{}{"fromLabel": "app", "matchingLabels": map[string]interface{}{"team": "blue"}}},
+		"a nameSelector with an unknown field": {"nameSelector": map[string]interface{}{"byName": "web"}},
+		"a nameSelector that is a name":        {"nameSelector": "web"},
+		"a nameSelector that is null":          {"nameSelector": nil},
+		"matchingLabels with no labels":        {"nameSelector": map[string]interface{}{"matchingLabels": map[string]interface{}{}}},
+		"matchingLabels with a null value":     {"nameSelector": map[string]interface{}{"matchingLabels": map[string]interface{}{"team": nil}}},
+		"matchingLabels with a number":         {"nameSelector": map[string]interface{}{"matchingLabels": map[string]interface{}{"team": 5}}},
+		"a fromLabel that is not a string":     {"nameSelector": map[string]interface{}{"fromLabel": 5}},
+		"a fromLabel the source does not have": {"nameSelector": map[string]interface{}{"fromLabel": "owner"}},
+		"an empty namespace":                   {"namespace": "", "nameSelector": blue},
+		"a namespace that is not a string":     {"namespace": 5},
+		"a namespace that is null":             {"namespace": nil},
+		"a misspelled property":                {"nameselector": blue},
+	}
+	for name, properties := range testcases {
+		t.Run(name, func(t *testing.T) {
+			got, err := runBump(t, deploymentEvent(), properties, cluster()...)
+			assert.Error(t, err)
+			assert.Equal(t, untouched(), got)
+		})
+	}
+}
+
+// A source object with no namespace, or an empty one, gives the action no
+// namespace to fall back on. It fails, and does not search every namespace.
+func TestBumpJobNeedsANamespaceFromSomewhere(t *testing.T) {
+	blue := map[string]interface{}{"matchingLabels": map[string]interface{}{"team": "blue"}}
+	for name, namespace := range map[string]interface{}{"no namespace": nil, "an empty namespace": ""} {
+		for selector, properties := range map[string]map[string]interface{}{
+			"by name":            nil,
+			"by a label":         {"nameSelector": map[string]interface{}{"fromLabel": "app"}},
+			"by matching labels": {"nameSelector": blue},
+		} {
+			t.Run(name+", "+selector, func(t *testing.T) {
+				source := deploymentEvent()
+				metadata := source["data"].(map[string]interface{})["metadata"].(map[string]interface{})
+				delete(metadata, "namespace")
+				if namespace != nil {
+					metadata["namespace"] = namespace
+				}
+				got, err := runBump(t, source, properties, cluster()...)
+				assert.Error(t, err)
+				assert.Equal(t, untouched(), got)
+			})
+		}
+	}
 }
