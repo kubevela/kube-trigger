@@ -7,10 +7,10 @@ Thanks for helping. This page covers what you need to build, test and send a cha
 
 Bugs and planned work are in the [issues](https://github.com/kubevela/kube-trigger/issues). Pick up a
 [good first issue](https://github.com/kubevela/kube-trigger/labels/good%20first%20issue) or a
-[help wanted](https://github.com/kubevela/kube-trigger/labels/help%20wanted) issue, or open a new one. Before starting
-work, comment on the issue and ask a maintainer to assign it to you.
+[help wanted](https://github.com/kubevela/kube-trigger/labels/help%20wanted) issue, or open a new one. A pull
+request needs an issue assigned to you first, or it may be closed. Comment on the issue to ask for it before you start.
 [Issues before pull requests](https://github.com/kubevela/community/blob/main/GOVERNANCE.md#issues-before-pull-requests)
-explains why and lists the exemptions.
+lists the exemptions.
 
 ## What you need
 
