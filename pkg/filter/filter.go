@@ -21,10 +21,12 @@ package filter
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
+	cueerrors "cuelang.org/go/cue/errors"
 	"cuelang.org/go/cue/format"
 	"cuelang.org/go/cue/parser"
 	"cuelang.org/go/tools/fix"
@@ -46,10 +48,20 @@ func ApplyFilter(ctx context.Context, contextData map[string]interface{}, filter
 	}
 	// A filter that declares context, such as
 	// `context: data: metadata: name: =~"^foo"`, keeps only the events whose
-	// context unifies with it.
-	if filterVal.LookupPath(cue.ParsePath("filter.context")).Exists() {
-		filterVal = filterVal.FillPath(cue.ParsePath("filter.context"), contextData)
-		if filterVal.LookupPath(cue.ParsePath("filter.context")).Validate() != nil {
+	// context satisfies it.
+	contextPath := cue.ParsePath("filter.context")
+	if filterVal.LookupPath(contextPath).Exists() {
+		filterVal = filterVal.FillPath(contextPath, contextData)
+		constraint := filterVal.LookupPath(contextPath)
+		if err := constraint.Validate(); err != nil {
+			if isContextMismatch(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		// Unifying adds the fields that the filter constrains and the event
+		// lacks, so the event must also be an instance of the result.
+		if constraint.Subsume(filterVal.Context().Encode(contextData), cue.Final()) != nil {
 			return false, nil
 		}
 	}
@@ -66,6 +78,30 @@ func ApplyFilter(ctx context.Context, contextData map[string]interface{}, filter
 		return true, nil
 	}
 	return resultBool, nil
+}
+
+// contextMismatchMessages are the CUE errors reported when a value does not
+// satisfy a constraint, as opposed to a constraint that cannot be evaluated.
+var contextMismatchMessages = []string{
+	"conflicting values",
+	"invalid value",
+	"incompatible list lengths",
+	"field not allowed",
+	"%d errors in empty disjunction",
+}
+
+// isContextMismatch reports whether err only says that the event context does
+// not satisfy the filter's constraints.
+func isContextMismatch(err error) bool {
+	for _, e := range cueerrors.Errors(err) {
+		format, _ := e.Msg()
+		if !slices.ContainsFunc(contextMismatchMessages, func(prefix string) bool {
+			return strings.HasPrefix(format, prefix)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // BuildFilterTemplate build filter template

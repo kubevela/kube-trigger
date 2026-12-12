@@ -198,6 +198,22 @@ func TestApplyFilter(t *testing.T) {
 			filter: `context: data: metadata: name: "other"`,
 			kept:   false,
 		},
+		"context does not match any alternative": {
+			filter: `context: data: metadata: name: "other" | =~"other-.*"`,
+			kept:   false,
+		},
+		"context constrains a field the event lacks": {
+			filter: `context: data: metadata: labels: tier: "web"`,
+			kept:   false,
+		},
+		"context constrains a field the event lacks with a pattern": {
+			filter: `context: data: metadata: labels: tier: =~"web.*"`,
+			kept:   false,
+		},
+		"context constrains an optional field the event lacks": {
+			filter: `context: data: metadata: labels?: tier: "web"`,
+			kept:   true,
+		},
 	}
 
 	for name, testcase := range testcases {
@@ -207,4 +223,15 @@ func TestApplyFilter(t *testing.T) {
 			assert.Equal(t, testcase.kept, kept)
 		})
 	}
+}
+
+func TestApplyFilterBrokenContext(t *testing.T) {
+	contextData := map[string]interface{}{
+		"data": map[string]interface{}{
+			"metadata": map[string]interface{}{"name": "this-will-trigger-update-1"},
+		},
+	}
+	kept, err := ApplyFilter(context.Background(), contextData, `context: data: metadata: name: =~"["`)
+	assert.ErrorContains(t, err, "invalid regexp")
+	assert.False(t, kept)
 }
