@@ -211,14 +211,29 @@ func (e *Engine) Validate(t Trigger) error {
 }
 
 func (e *Engine) validate(t Trigger) (*compiledFilter, error) {
+	f, err := check(t)
+	if err != nil {
+		return nil, err
+	}
+	if r := t.Source.Resource; r != nil && e.opts.Namespace != "" && r.Namespace != e.opts.Namespace {
+		return nil, fmt.Errorf("trigger %s: this engine watches namespace %s only", t.Name, e.opts.Namespace)
+	}
+	return f, nil
+}
+
+// Check reports whether t is well formed, whatever engine runs it: what an
+// admission webhook can check before a controller syncs it.
+func Check(t Trigger) error {
+	_, err := check(t)
+	return err
+}
+
+func check(t Trigger) (*compiledFilter, error) {
 	if t.Name == "" {
 		return nil, fmt.Errorf("a trigger needs a name")
 	}
 	if err := t.Source.validate(); err != nil {
 		return nil, fmt.Errorf("trigger %s: %w", t.Name, err)
-	}
-	if r := t.Source.Resource; r != nil && e.opts.Namespace != "" && r.Namespace != e.opts.Namespace {
-		return nil, fmt.Errorf("trigger %s: this engine watches namespace %s only", t.Name, e.opts.Namespace)
 	}
 	if s := t.Source.Schedule; s != nil {
 		if _, err := cron.ParseStandard(scheduleSpec(*s)); err != nil {
