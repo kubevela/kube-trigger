@@ -1,0 +1,361 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package engine
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/fake"
+
+	rwtypes "github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher/types"
+)
+
+var (
+	secretGVK    = schema.GroupVersionKind{Version: "v1", Kind: "Secret"}
+	configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	configMapGVK = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+)
+
+type fixture struct {
+	t      *testing.T
+	ctx    context.Context
+	cli    *fake.FakeDynamicClient
+	engine *Engine
+}
+
+func newFixture(t *testing.T, opts Options, objs ...runtime.Object) *fixture {
+	t.Helper()
+	cli := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		secretResource: "SecretList",
+		configMapGVR:   "ConfigMapList",
+	}, objs...)
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(secretGVK, meta.RESTScopeNamespace)
+	mapper.Add(configMapGVK, meta.RESTScopeNamespace)
+	opts.Clients = func(context.Context, string) (dynamic.Interface, meta.RESTMapper, error) { return cli, mapper, nil }
+	if opts.RetryInterval == 0 {
+		opts.RetryInterval = 50 * time.Millisecond
+	}
+	e, err := New(opts)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = e.Start(ctx) }()
+	return &fixture{t: t, ctx: ctx, cli: cli, engine: e}
+}
+
+func object(gvk schema.GroupVersionKind, ns, name string, created time.Time, fields map[string]interface{}) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]interface{}{}}
+	for k, v := range fields {
+		u.Object[k] = v
+	}
+	u.SetGroupVersionKind(gvk)
+	u.SetNamespace(ns)
+	u.SetName(name)
+	u.SetCreationTimestamp(metav1.NewTime(created))
+	return u
+}
+
+func (f *fixture) create(u *unstructured.Unstructured) {
+	f.t.Helper()
+	gvr := secretResource
+	if u.GetKind() == "ConfigMap" {
+		gvr = configMapGVR
+	}
+	_, err := f.cli.Resource(gvr).Namespace(u.GetNamespace()).Create(f.ctx, u, metav1.CreateOptions{})
+	require.NoError(f.t, err)
+}
+
+func (f *fixture) update(u *unstructured.Unstructured) {
+	f.t.Helper()
+	gvr := secretResource
+	if u.GetKind() == "ConfigMap" {
+		gvr = configMapGVR
+	}
+	_, err := f.cli.Resource(gvr).Namespace(u.GetNamespace()).Update(f.ctx, u, metav1.UpdateOptions{})
+	require.NoError(f.t, err)
+}
+
+// recorder is an action that keeps what it was given.
+type recorder struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (r *recorder) Run(_ context.Context, ev Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+	return nil
+}
+
+func (r *recorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.events)
+}
+
+func (r *recorder) last() Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.events[len(r.events)-1]
+}
+
+func secretTrigger(name, ns string, a Action) Trigger {
+	return Trigger{
+		Name:   name,
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "Secret", Namespace: ns}},
+		Action: a,
+	}
+}
+
+const wait, tick = 3 * time.Second, 10 * time.Millisecond
+
+func TestOwnersShareOneWatch(t *testing.T) {
+	f := newFixture(t, Options{})
+	a, b := &recorder{}, &recorder{}
+	ownerA := Owner{Kind: "TriggerService", Namespace: "team-a", Name: "a"}
+	ownerB := Owner{Kind: "TriggerService", Namespace: "team-b", Name: "b"}
+	require.NoError(t, f.engine.Sync(ownerA, []Trigger{secretTrigger("on-secret", "team-a", a)}))
+	require.NoError(t, f.engine.Sync(ownerB, []Trigger{secretTrigger("on-secret", "team-b", b)}))
+
+	require.Equal(t, map[string]int{"local//v1, Resource=secrets": 2}, f.engine.Watches())
+
+	f.create(object(secretGVK, "team-a", "creds", time.Now().Add(time.Second), nil))
+	require.Eventually(t, func() bool { return a.count() == 1 }, wait, tick)
+	require.Equal(t, 0, b.count(), "an event in team-a reaches team-a's trigger only")
+
+	f.engine.Remove(ownerA)
+	require.Equal(t, map[string]int{"local//v1, Resource=secrets": 1}, f.engine.Watches())
+	f.engine.Remove(ownerB)
+	require.Empty(t, f.engine.Watches(), "the watch stops once no trigger wants it")
+}
+
+func TestSyncKeepsTheWatchWhenOnlyTheActionChanges(t *testing.T) {
+	f := newFixture(t, Options{})
+	first, second := &recorder{}, &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{secretTrigger("on-secret", "shop", first)}))
+	before := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+
+	changed := secretTrigger("on-secret", "shop", second)
+	changed.Filter = `context.event.type == "create"`
+	require.NoError(t, f.engine.Sync(o, []Trigger{changed}))
+	after := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+	require.Same(t, before, after, "a changed filter or action keeps the informer")
+
+	f.create(object(secretGVK, "shop", "creds", time.Now().Add(time.Second), nil))
+	require.Eventually(t, func() bool { return second.count() == 1 }, wait, tick)
+	require.Equal(t, 0, first.count())
+}
+
+func TestSyncMovesTheWatchWhenTheSourceChanges(t *testing.T) {
+	f := newFixture(t, Options{})
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{secretTrigger("on-change", "shop", r)}))
+	moved := Trigger{Name: "on-change", Action: r,
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "ConfigMap", Namespace: "shop"}}}
+	require.NoError(t, f.engine.Sync(o, []Trigger{moved}))
+	require.Equal(t, map[string]int{"local//v1, Resource=configmaps": 1}, f.engine.Watches())
+}
+
+func TestCreateFiresOnlyForObjectsMadeAfterTheTrigger(t *testing.T) {
+	old := object(secretGVK, "shop", "old", time.Now().Add(-time.Hour), nil)
+	f := newFixture(t, Options{}, old)
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{secretTrigger("on-secret", "shop", r)}))
+
+	f.create(object(secretGVK, "shop", "new", time.Now().Add(time.Second), nil))
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	require.Equal(t, "new", r.last().Context["data"].(metav1.Object).GetName())
+}
+
+func TestMatchByNameAndLabels(t *testing.T) {
+	f := newFixture(t, Options{})
+	byName, byLabel := &recorder{}, &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{
+		{Name: "by-name", Action: byName,
+			Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "Secret", Namespace: "shop", Name: "db"}}},
+		{Name: "by-label", Action: byLabel,
+			Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "Secret", Namespace: "shop",
+				MatchingLabels: map[string]string{"tier": "web"}}}},
+	}))
+	other := object(secretGVK, "shop", "other", time.Now().Add(time.Second), nil)
+	f.create(other)
+	db := object(secretGVK, "shop", "db", time.Now().Add(time.Second), nil)
+	f.create(db)
+	web := object(secretGVK, "shop", "web", time.Now().Add(time.Second), nil)
+	web.SetLabels(map[string]string{"tier": "web"})
+	f.create(web)
+
+	require.Eventually(t, func() bool { return byName.count() == 1 && byLabel.count() == 1 }, wait, tick)
+	require.Equal(t, "db", byName.last().Context["data"].(metav1.Object).GetName())
+	require.Equal(t, "web", byLabel.last().Context["data"].(metav1.Object).GetName())
+}
+
+func TestSecretValuesAreHashedButChangesShow(t *testing.T) {
+	creds := object(secretGVK, "shop", "creds", time.Now().Add(-time.Hour),
+		map[string]interface{}{"data": map[string]interface{}{"password": "aHVudGVyMg=="}})
+	f := newFixture(t, Options{}, creds)
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	tr := secretTrigger("on-secret", "shop", r)
+	tr.Filter = `context.changed.data != _|_`
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+
+	relabelled := creds.DeepCopy()
+	relabelled.SetLabels(map[string]string{"touched": "yes"})
+	f.update(relabelled)
+	rotated := relabelled.DeepCopy()
+	rotated.Object["data"] = map[string]interface{}{"password": "bmV3"}
+	f.update(rotated)
+
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	data := r.last().Context["data"].(*unstructured.Unstructured).Object["data"].(map[string]interface{})
+	require.True(t, strings.HasPrefix(data["password"].(string), hashedPrefix), "the value is not held")
+	require.NotContains(t, data["password"], "bmV3")
+}
+
+func TestDebounceFiresOnceForABurst(t *testing.T) {
+	cm := object(configMapGVK, "shop", "settings", time.Now().Add(-time.Hour), nil)
+	f := newFixture(t, Options{}, cm)
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{
+		Name: "on-settings", Action: r, Debounce: 200 * time.Millisecond,
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "ConfigMap", Namespace: "shop",
+			Events: []rwtypes.EventType{rwtypes.EventTypeUpdate}}},
+	}}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: configMapGVR}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+	for i := 0; i < 5; i++ {
+		u := cm.DeepCopy()
+		u.Object["data"] = map[string]interface{}{"n": string(rune('a' + i))}
+		f.update(u)
+	}
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	time.Sleep(400 * time.Millisecond)
+	require.Equal(t, 1, r.count())
+	last := r.last().Context["data"].(*unstructured.Unstructured).Object["data"].(map[string]interface{})
+	require.Equal(t, "e", last["n"], "the burst fires with its last event")
+}
+
+func TestScheduleFiresAndReportsNext(t *testing.T) {
+	f := newFixture(t, Options{})
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{
+		Name: "every-second", Action: r, Source: Source{Schedule: &ScheduleSource{Schedule: "@every 1s"}},
+	}}))
+	require.Eventually(t, func() bool { return r.count() >= 1 }, wait, tick)
+	require.Eventually(t, func() bool {
+		st := f.engine.Status(o)
+		return len(st) == 1 && st[0].LastResult == ResultSucceeded && st[0].NextFire != nil
+	}, wait, tick)
+	f.engine.Remove(o)
+	n := r.count()
+	time.Sleep(1500 * time.Millisecond)
+	require.Equal(t, n, r.count(), "a removed schedule stops firing")
+}
+
+func TestForbidDropsWhileRunning(t *testing.T) {
+	f := newFixture(t, Options{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	ran := 0
+	slow := ActionFunc(func(ctx context.Context, _ Event) error {
+		mu.Lock()
+		ran++
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	tr := secretTrigger("on-secret", "shop", slow)
+	tr.Concurrency = ConcurrencyForbid
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	f.create(object(secretGVK, "shop", "one", time.Now().Add(time.Second), nil))
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return ran == 1 }, wait, tick)
+	f.create(object(secretGVK, "shop", "two", time.Now().Add(time.Second), nil))
+	require.Eventually(t, func() bool {
+		st := f.engine.Status(o)
+		return len(st) == 1 && st[0].LastResult == ResultDropped
+	}, wait, tick)
+	close(release)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 1, ran)
+}
+
+func TestKindNotInstalledWaits(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{Name: "on-widget", Action: &recorder{},
+		Source: Source{Resource: &ResourceSource{APIVersion: "example.com/v1", Kind: "Widget", Namespace: "shop"}}}}))
+	st := f.engine.Status(o)
+	require.Len(t, st, 1)
+	require.Contains(t, st[0].Waiting, "Widget")
+	require.Empty(t, f.engine.Watches())
+	f.engine.Remove(o)
+	require.Empty(t, f.engine.pool.pending)
+}
+
+func TestSyncRefuses(t *testing.T) {
+	f := newFixture(t, Options{Namespace: "shop"})
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	r := &recorder{}
+	cases := map[string][]Trigger{
+		"no name":         {{Source: Source{Schedule: &ScheduleSource{Schedule: "@hourly"}}, Action: r}},
+		"twice":           {secretTrigger("x", "shop", r), secretTrigger("x", "shop", r)},
+		"no source":       {{Name: "x", Action: r}},
+		"no action":       {{Name: "x", Source: Source{Schedule: &ScheduleSource{Schedule: "@hourly"}}}},
+		"bad schedule":    {{Name: "x", Action: r, Source: Source{Schedule: &ScheduleSource{Schedule: "every tuesday"}}}},
+		"other namespace": {secretTrigger("x", "elsewhere", r)},
+		"bad filter":      {{Name: "x", Action: r, Filter: "$(", Source: Source{Schedule: &ScheduleSource{Schedule: "@hourly"}}}},
+	}
+	for name, ts := range cases {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, f.engine.Sync(o, ts))
+		})
+	}
+	require.Empty(t, f.engine.Status(o), "a refused Sync changes nothing")
+}

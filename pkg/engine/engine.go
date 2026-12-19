@@ -1,0 +1,455 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package engine
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"sync"
+	"time"
+
+	"github.com/robfig/cron/v3"
+	"github.com/sirupsen/logrus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/workqueue"
+
+	"github.com/kubevela/kube-trigger/pkg/executor"
+	"github.com/kubevela/kube-trigger/pkg/expression"
+	"github.com/kubevela/kube-trigger/pkg/filter"
+	rwtypes "github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher/types"
+)
+
+// Source types, as a TriggerService or an Application names them.
+const (
+	SourceTypeResourceWatcher = "resource-watcher"
+	SourceTypeCron            = "cronjob"
+)
+
+// Engine runs the triggers of every owner handed to it.
+type Engine struct {
+	opts   Options
+	logger *logrus.Entry
+	pool   *watchPool
+	cron   *cron.Cron
+	exe    *executor.Executor
+	queue  workqueue.TypedInterface[*firing]
+
+	mu     sync.Mutex
+	owners map[string]map[string]*trigger
+}
+
+// trigger is a Trigger as the engine runs it.
+type trigger struct {
+	owner Owner
+	name  string
+
+	// mu guards what Sync may swap in place and what firing records.
+	mu       sync.Mutex
+	spec     Trigger
+	filter   *compiledFilter
+	running  int
+	status   TriggerStatus
+	debounce map[string]*time.Timer
+
+	subs  []*subscription
+	entry cron.EntryID
+}
+
+type firing struct {
+	t   *trigger
+	ctx map[string]interface{}
+}
+
+// New makes an engine; it watches nothing until Start.
+func New(opts Options) (*Engine, error) {
+	if opts.Clients == nil {
+		return nil, fmt.Errorf("engine needs Clients")
+	}
+	opts.defaults()
+	exe, err := executor.New(executor.Config{
+		QueueSize:      opts.QueueSize,
+		Workers:        opts.Workers,
+		PerWorkerQPS:   opts.PerWorkerQPS,
+		Timeout:        opts.Timeout,
+		BaseRetryDelay: time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{
+		opts:   opts,
+		logger: logrus.WithField("engine", "trigger"),
+		cron:   cron.New(),
+		exe:    exe,
+		queue:  workqueue.NewTyped[*firing](),
+		owners: map[string]map[string]*trigger{},
+	}
+	e.pool = newWatchPool(&e.opts, e.fromWatch)
+	return e, nil
+}
+
+// Start runs the engine until ctx ends. It is a controller-runtime Runnable.
+func (e *Engine) Start(ctx context.Context) error {
+	e.pool.start(ctx)
+	e.cron.Start()
+	for i := 0; i < e.opts.DispatchWorkers; i++ {
+		go func() {
+			for e.dispatchNext(ctx) {
+			}
+		}()
+	}
+	go func() {
+		<-ctx.Done()
+		e.queue.ShutDown()
+	}()
+	e.exe.RunJobs(ctx)
+	<-e.cron.Stop().Done()
+	return nil
+}
+
+// NeedLeaderElection runs the engine on the leader only.
+func (e *Engine) NeedLeaderElection() bool { return true }
+
+// Sync makes o's triggers the ones given. A trigger whose source is unchanged
+// keeps its watch or schedule, and takes the new filter and action in place.
+func (e *Engine) Sync(o Owner, triggers []Trigger) error {
+	compiled := make(map[string]*compiledFilter, len(triggers))
+	for _, t := range triggers {
+		if t.Name == "" {
+			return fmt.Errorf("a trigger needs a name")
+		}
+		if _, dup := compiled[t.Name]; dup {
+			return fmt.Errorf("trigger %s is named twice", t.Name)
+		}
+		if err := t.Source.validate(); err != nil {
+			return fmt.Errorf("trigger %s: %w", t.Name, err)
+		}
+		if r := t.Source.Resource; r != nil && e.opts.Namespace != "" && r.Namespace != e.opts.Namespace {
+			return fmt.Errorf("trigger %s: this engine watches namespace %s only", t.Name, e.opts.Namespace)
+		}
+		if t.Action == nil {
+			return fmt.Errorf("trigger %s needs an action", t.Name)
+		}
+		f, err := compileFilter(t.Filter)
+		if err != nil {
+			return fmt.Errorf("trigger %s: filter: %w", t.Name, err)
+		}
+		compiled[t.Name] = f
+	}
+	var schedules []*trigger
+	for _, t := range triggers {
+		if t.Source.Schedule != nil {
+			if _, err := cron.ParseStandard(scheduleSpec(*t.Source.Schedule)); err != nil {
+				return fmt.Errorf("trigger %s: schedule: %w", t.Name, err)
+			}
+		}
+	}
+
+	e.mu.Lock()
+	have := e.owners[o.String()]
+	if have == nil {
+		have = map[string]*trigger{}
+	}
+	next := make(map[string]*trigger, len(triggers))
+	now := time.Now()
+	var add, drop []*trigger
+	for _, spec := range triggers {
+		t := have[spec.Name]
+		if t != nil && reflect.DeepEqual(t.spec.Source, spec.Source) {
+			t.mu.Lock()
+			t.spec = spec
+			t.filter = compiled[spec.Name]
+			t.mu.Unlock()
+			next[spec.Name] = t
+			continue
+		}
+		if t != nil {
+			drop = append(drop, t)
+		}
+		nt := &trigger{owner: o, name: spec.Name, spec: spec, filter: compiled[spec.Name],
+			status: TriggerStatus{Name: spec.Name}, debounce: map[string]*time.Timer{}}
+		if r := spec.Source.Resource; r != nil {
+			nt.subs = newSubscriptions(nt, *r, now)
+		} else {
+			schedules = append(schedules, nt)
+		}
+		next[spec.Name] = nt
+		add = append(add, nt)
+	}
+	for name, t := range have {
+		if _, ok := next[name]; !ok {
+			drop = append(drop, t)
+		}
+	}
+	if len(next) == 0 {
+		delete(e.owners, o.String())
+	} else {
+		e.owners[o.String()] = next
+	}
+	e.mu.Unlock()
+
+	for _, t := range drop {
+		e.stop(t)
+	}
+	for _, t := range add {
+		for _, s := range t.subs {
+			e.pool.subscribe(s)
+		}
+	}
+	for _, t := range schedules {
+		id, _ := e.cron.AddFunc(scheduleSpec(*t.spec.Source.Schedule), e.fromSchedule(t))
+		t.mu.Lock()
+		t.entry = id
+		t.mu.Unlock()
+	}
+	return nil
+}
+
+// Remove drops every trigger o has.
+func (e *Engine) Remove(o Owner) {
+	e.mu.Lock()
+	have := e.owners[o.String()]
+	delete(e.owners, o.String())
+	e.mu.Unlock()
+	for _, t := range have {
+		e.stop(t)
+	}
+}
+
+// Status returns o's triggers as the engine sees them, in no set order.
+func (e *Engine) Status(o Owner) []TriggerStatus {
+	e.mu.Lock()
+	have := e.owners[o.String()]
+	ts := make([]*trigger, 0, len(have))
+	for _, t := range have {
+		ts = append(ts, t)
+	}
+	e.mu.Unlock()
+	out := make([]TriggerStatus, 0, len(ts))
+	for _, t := range ts {
+		t.mu.Lock()
+		st, entry := t.status, t.entry
+		t.mu.Unlock()
+		if entry != 0 {
+			if next := e.cron.Entry(entry).Next; !next.IsZero() {
+				st.NextFire = &next
+			}
+		}
+		for _, s := range t.subs {
+			if w := e.pool.waiting(s); w != "" {
+				st.Waiting = w
+			}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// Watches reports each shared watch and how many subscriptions it serves.
+func (e *Engine) Watches() map[string]int { return e.pool.stats() }
+
+func (e *Engine) stop(t *trigger) {
+	for _, s := range t.subs {
+		e.pool.unsubscribe(s)
+	}
+	t.mu.Lock()
+	if t.entry != 0 {
+		e.cron.Remove(t.entry)
+	}
+	for k, timer := range t.debounce {
+		timer.Stop()
+		delete(t.debounce, k)
+	}
+	t.mu.Unlock()
+}
+
+func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Object, changed map[string]interface{}) {
+	c := map[string]interface{}{
+		"sourceType": SourceTypeResourceWatcher,
+		"event":      rwtypes.Event{Type: typ, Cluster: s.cluster},
+		"data":       obj,
+		"timestamp":  time.Now().Format(time.RFC3339),
+	}
+	if changed != nil {
+		c["changed"] = changed
+	}
+	t := s.t
+	t.mu.Lock()
+	window := t.spec.Debounce
+	if window <= 0 {
+		t.mu.Unlock()
+		e.queue.Add(&firing{t: t, ctx: c})
+		return
+	}
+	key := s.cluster + "/" + obj.GetNamespace() + "/" + obj.GetName()
+	if timer, ok := t.debounce[key]; ok {
+		timer.Stop()
+	}
+	t.debounce[key] = time.AfterFunc(window, func() {
+		t.mu.Lock()
+		delete(t.debounce, key)
+		t.mu.Unlock()
+		e.queue.Add(&firing{t: t, ctx: c})
+	})
+	t.mu.Unlock()
+}
+
+// CronEvent is the event a schedule fires with.
+type CronEvent struct {
+	Schedule  string      `json:"schedule"`
+	TimeZone  string      `json:"timeZone,omitempty"`
+	TimeFired metav1.Time `json:"timeFired"`
+}
+
+func (e *Engine) fromSchedule(t *trigger) func() {
+	return func() {
+		s := t.spec.Source.Schedule
+		ev := CronEvent{Schedule: s.Schedule, TimeZone: s.TimeZone, TimeFired: metav1.Now()}
+		e.queue.Add(&firing{t: t, ctx: map[string]interface{}{
+			"sourceType": SourceTypeCron,
+			"event":      ev,
+			"data":       ev,
+			"timestamp":  ev.TimeFired.Format(time.RFC3339),
+		}})
+	}
+}
+
+func (e *Engine) dispatchNext(ctx context.Context) bool {
+	f, quit := e.queue.Get()
+	if quit {
+		return false
+	}
+	defer e.queue.Done(f)
+	e.fire(ctx, f.t, f.ctx)
+	return true
+}
+
+// fire runs t's filter over an event and, if it passes, hands the action to
+// the executor.
+func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{}) {
+	t.mu.Lock()
+	spec, f := t.spec, t.filter
+	t.mu.Unlock()
+	kept, err := f.match(ctx, c)
+	if err != nil {
+		e.logger.Errorf("trigger %s of %s: filter: %s", t.name, t.owner, err)
+	}
+	if !kept {
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	if spec.Concurrency == ConcurrencyForbid && t.running > 0 {
+		t.status.LastResult = ResultDropped
+		t.mu.Unlock()
+		e.changed(t.owner)
+		return
+	}
+	t.running++
+	t.status.LastFired = &now
+	t.mu.Unlock()
+	err = e.exe.AddJob(&job{e: e, t: t, action: spec.Action, concurrency: spec.Concurrency,
+		ev: Event{Owner: t.owner, Trigger: t.name, Context: c}})
+	if err != nil {
+		e.finish(t, ResultDropped, err)
+	}
+}
+
+func (e *Engine) finish(t *trigger, r Result, err error) {
+	t.mu.Lock()
+	t.running--
+	t.status.LastResult = r
+	t.status.LastError = ""
+	if err != nil {
+		t.status.LastError = err.Error()
+	}
+	t.mu.Unlock()
+	e.changed(t.owner)
+}
+
+func (e *Engine) changed(o Owner) {
+	if e.opts.OnChange != nil {
+		e.opts.OnChange(o)
+	}
+}
+
+// job runs one firing's action in the executor. Jobs of one trigger share an
+// ID, so the executor runs them one at a time unless the trigger allows more.
+type job struct {
+	e           *Engine
+	t           *trigger
+	action      Action
+	concurrency Concurrency
+	ev          Event
+}
+
+func (j *job) Type() string { return "trigger" }
+func (j *job) ID() string   { return j.t.owner.String() + "/" + j.t.name }
+func (j *job) Run(ctx context.Context) error {
+	err := j.action.Run(ctx, j.ev)
+	r := ResultSucceeded
+	if err != nil {
+		r = ResultFailed
+	}
+	j.e.finish(j.t, r, err)
+	return err
+}
+func (j *job) AllowConcurrency() bool { return j.concurrency == ConcurrencyAllow }
+
+// compiledFilter is a trigger's filter, parsed once at Sync.
+type compiledFilter struct {
+	cel *expression.Filter
+	cue string
+}
+
+func compileFilter(expr string) (*compiledFilter, error) {
+	if expr == "" {
+		return &compiledFilter{}, nil
+	}
+	cel, isCEL, err := expression.NewFilter(expr)
+	if err != nil {
+		return nil, err
+	}
+	if isCEL {
+		return &compiledFilter{cel: cel}, nil
+	}
+	if _, err := filter.BuildFilterTemplate(expr); err != nil {
+		return nil, err
+	}
+	return &compiledFilter{cue: expr}, nil
+}
+
+func (f *compiledFilter) match(ctx context.Context, c map[string]interface{}) (bool, error) {
+	switch {
+	case f.cel != nil:
+		return f.cel.Eval(ctx, c)
+	case f.cue != "":
+		return filter.ApplyFilter(ctx, c, f.cue)
+	default:
+		return true, nil
+	}
+}
+
+func scheduleSpec(s ScheduleSource) string {
+	if s.TimeZone != "" {
+		return "TZ=" + s.TimeZone + " " + s.Schedule
+	}
+	return s.Schedule
+}
