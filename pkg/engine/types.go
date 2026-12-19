@@ -73,6 +73,43 @@ type Source struct {
 	Resource *ResourceSource
 	Schedule *ScheduleSource
 	Owner    *OwnerSource
+	Poll     *PollSource
+}
+
+// PollSource fires when what a target reports changes, such as a new chart
+// version in a Helm repository. Sources whose targets have one key share one
+// poll, however many triggers use it.
+type PollSource struct {
+	// Kind names the source in the event's context, such as helm-repository.
+	Kind   string
+	Target PollTarget
+	// Interval between polls; the shared poll runs as often as the most
+	// frequent of its triggers asks. Zero is DefaultPollInterval.
+	Interval time.Duration
+}
+
+// PollTarget is something to poll.
+type PollTarget interface {
+	// Key names what is polled; targets with one key are polled once for all.
+	Key() string
+	Poll(ctx context.Context) (PollResult, error)
+}
+
+// PollResult is what one poll found.
+type PollResult struct {
+	// State changes when what is polled changes; it is only compared.
+	State string
+	// Data is the event's context.data, and the trigger's Observed.
+	Data map[string]interface{}
+	// Allows says whether an owner may see the result; an owner refused is
+	// shown the error as Waiting and never fires. Nil allows every owner.
+	Allows func(Owner) error
+}
+
+// PollEvent is the event of a poll source.
+type PollEvent struct {
+	Type string `json:"type"`
+	Key  string `json:"key"`
 }
 
 // OwnerSource fires on events the engine's caller emits about the owner, such
@@ -162,6 +199,8 @@ type TriggerStatus struct {
 	LastResult Result
 	LastError  string
 	NextFire   *time.Time
+	// Observed is what a poll source last found, for an owner it allows.
+	Observed map[string]interface{}
 	// Waiting says why the trigger cannot fire yet, such as a kind that is not
 	// installed; empty when it is watching.
 	Waiting string
@@ -220,8 +259,12 @@ func (o *Options) defaults() {
 
 func (s Source) validate() error {
 	switch {
-	case countSet(s.Resource != nil, s.Schedule != nil, s.Owner != nil) > 1:
-		return fmt.Errorf("a source is exactly one of a resource watch, a schedule or owner events")
+	case countSet(s.Resource != nil, s.Schedule != nil, s.Owner != nil, s.Poll != nil) > 1:
+		return fmt.Errorf("a source is exactly one of a resource watch, a schedule, owner events or a poll")
+	case s.Poll != nil:
+		if s.Poll.Target == nil {
+			return fmt.Errorf("a poll source needs a target")
+		}
 	case s.Owner != nil:
 		if s.Owner.Kind == "" {
 			return fmt.Errorf("an owner source needs a kind")

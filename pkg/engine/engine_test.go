@@ -20,6 +20,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -455,4 +456,148 @@ func TestOwnerSourceNeedsAKind(t *testing.T) {
 	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Owner: &OwnerSource{}}, Action: &recorder{}}), "kind")
 	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Owner: &OwnerSource{Kind: "application"},
 		Schedule: &ScheduleSource{Schedule: "@every 1m"}}, Action: &recorder{}}), "exactly one")
+}
+
+// fakeTarget reports whatever state it is set to, counting its polls.
+type fakeTarget struct {
+	key string
+	mu  *sync.Mutex
+	st  *string
+	n   *int
+	err *error
+	who *string // namespace allowed; empty allows every owner
+}
+
+func newFakeTarget(key, state string) fakeTarget {
+	return fakeTarget{key: key, mu: &sync.Mutex{}, st: &state, n: new(int), err: new(error), who: new(string)}
+}
+
+func (f fakeTarget) Key() string { return f.key }
+func (f fakeTarget) Poll(context.Context) (PollResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	*f.n++
+	if *f.err != nil {
+		return PollResult{}, *f.err
+	}
+	r := PollResult{State: *f.st, Data: map[string]interface{}{"version": *f.st}}
+	if ns := *f.who; ns != "" {
+		r.Allows = func(o Owner) error {
+			if o.Namespace != ns {
+				return errors.New("registry does not grant " + o.Namespace)
+			}
+			return nil
+		}
+	}
+	return r, nil
+}
+func (f fakeTarget) set(state string) { f.mu.Lock(); *f.st = state; f.mu.Unlock() }
+func (f fakeTarget) polls() int       { f.mu.Lock(); defer f.mu.Unlock(); return *f.n }
+
+func pollTrigger(name string, target PollTarget, a Action) Trigger {
+	return Trigger{Name: name, Source: Source{Poll: &PollSource{Kind: "helm-repository", Target: target, Interval: 20 * time.Millisecond}}, Action: a}
+}
+
+func TestPollFiresOnChangeNotOnFirstSight(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/redis", "1.0.0")
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	require.NoError(t, f.engine.Sync(o, []Trigger{pollTrigger("chart", target, r)}))
+
+	require.Eventually(t, func() bool { return target.polls() >= 3 }, 2*time.Second, 5*time.Millisecond)
+	require.Zero(t, r.count(), "the first poll only records where things stand")
+	require.Equal(t, map[string]interface{}{"version": "1.0.0"}, f.engine.Status(o)[0].Observed)
+
+	target.set("1.1.0")
+	require.Eventually(t, func() bool { return r.count() == 1 }, 2*time.Second, 5*time.Millisecond)
+	ev := r.last().Context
+	require.Equal(t, "helm-repository", ev["sourceType"])
+	require.Equal(t, "1.1.0", ev["data"].(map[string]interface{})["version"])
+	require.Equal(t, "1.0.0", ev["previous"].(map[string]interface{})["version"])
+	require.Equal(t, map[string]interface{}{"version": "1.1.0"}, f.engine.Status(o)[0].Observed)
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, 1, r.count(), "an unchanged state fires once")
+}
+
+func TestOwnersShareOnePoll(t *testing.T) {
+	f := newFixture(t, Options{})
+	a, b := Owner{Kind: "Application", Namespace: "a", Name: "app"}, Owner{Kind: "Application", Namespace: "b", Name: "app"}
+	ta, tb := newFakeTarget("repo/redis", "1.0.0"), newFakeTarget("repo/redis", "1.0.0")
+	ra, rb := &recorder{}, &recorder{}
+	require.NoError(t, f.engine.Sync(a, []Trigger{pollTrigger("chart", ta, ra)}))
+	require.NoError(t, f.engine.Sync(b, []Trigger{pollTrigger("chart", tb, rb)}))
+	require.Equal(t, map[string]int{"repo/redis": 2}, f.engine.Polls(), "one poll serving both triggers")
+	time.Sleep(100 * time.Millisecond)
+	require.Zero(t, tb.polls(), "the second owner's target is never polled")
+
+	ta.set("2.0.0")
+	require.Eventually(t, func() bool { return ra.count() == 1 && rb.count() == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	f.engine.Remove(a)
+	f.engine.Remove(b)
+	require.Empty(t, f.engine.Polls(), "the poll stops with its last trigger")
+	n := ta.polls()
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, n, ta.polls())
+}
+
+func TestALateOwnerSeesTheCurrentStateWithoutFiring(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/redis", "1.0.0")
+	a, b := Owner{Kind: "Application", Namespace: "a", Name: "app"}, Owner{Kind: "Application", Namespace: "b", Name: "app"}
+	ra, rb := &recorder{}, &recorder{}
+	require.NoError(t, f.engine.Sync(a, []Trigger{pollTrigger("chart", target, ra)}))
+	require.Eventually(t, func() bool { return f.engine.Status(a)[0].Observed != nil }, 2*time.Second, 5*time.Millisecond)
+	target.set("1.1.0")
+	require.Eventually(t, func() bool { return ra.count() == 1 }, 2*time.Second, 5*time.Millisecond)
+
+	require.NoError(t, f.engine.Sync(b, []Trigger{pollTrigger("chart", target, rb)}))
+	require.Equal(t, map[string]interface{}{"version": "1.1.0"}, f.engine.Status(b)[0].Observed)
+	time.Sleep(100 * time.Millisecond)
+	require.Zero(t, rb.count())
+}
+
+func TestAPollMayRefuseAnOwner(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/private", "1.0.0")
+	*target.who = "a"
+	allowed, refused := Owner{Kind: "Application", Namespace: "a", Name: "app"}, Owner{Kind: "Application", Namespace: "b", Name: "app"}
+	ra, rb := &recorder{}, &recorder{}
+	require.NoError(t, f.engine.Sync(allowed, []Trigger{pollTrigger("chart", target, ra)}))
+	require.NoError(t, f.engine.Sync(refused, []Trigger{pollTrigger("chart", target, rb)}))
+	require.Eventually(t, func() bool { return f.engine.Status(refused)[0].Waiting != "" }, 2*time.Second, 5*time.Millisecond)
+	require.Contains(t, f.engine.Status(refused)[0].Waiting, "does not grant b")
+	require.Nil(t, f.engine.Status(refused)[0].Observed, "a refused owner sees nothing")
+
+	target.set("1.1.0")
+	require.Eventually(t, func() bool { return ra.count() == 1 }, 2*time.Second, 5*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	require.Zero(t, rb.count())
+}
+
+func TestAFailedPollKeepsTheLastStateAndSaysWhy(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/redis", "1.0.0")
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	require.NoError(t, f.engine.Sync(o, []Trigger{pollTrigger("chart", target, r)}))
+	require.Eventually(t, func() bool { return f.engine.Status(o)[0].Observed != nil }, 2*time.Second, 5*time.Millisecond)
+
+	target.mu.Lock()
+	*target.err = errors.New("503 from the registry")
+	target.mu.Unlock()
+	require.Eventually(t, func() bool { return strings.Contains(f.engine.Status(o)[0].Waiting, "503") }, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, map[string]interface{}{"version": "1.0.0"}, f.engine.Status(o)[0].Observed)
+
+	target.mu.Lock()
+	*target.err = nil
+	*target.st = "1.0.0"
+	target.mu.Unlock()
+	require.Eventually(t, func() bool { return f.engine.Status(o)[0].Waiting == "" }, 2*time.Second, 5*time.Millisecond)
+	require.Zero(t, r.count(), "recovering at the same state does not fire")
+}
+
+func TestPollSourceNeedsATarget(t *testing.T) {
+	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Poll: &PollSource{Kind: "oci"}}, Action: &recorder{}}), "target")
 }

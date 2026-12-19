@@ -48,6 +48,7 @@ type Engine struct {
 	opts   Options
 	logger *logrus.Entry
 	pool   *watchPool
+	polls  *pollPool
 	cron   *cron.Cron
 	exe    *executor.Executor
 	queue  workqueue.TypedInterface[*firing]
@@ -70,7 +71,14 @@ type trigger struct {
 	debounce map[string]*time.Timer
 
 	subs  []*subscription
+	poll  *pollSub
 	entry cron.EntryID
+}
+
+func (t *trigger) setObserved(data map[string]interface{}) {
+	t.mu.Lock()
+	t.status.Observed = data
+	t.mu.Unlock()
 }
 
 type firing struct {
@@ -103,12 +111,14 @@ func New(opts Options) (*Engine, error) {
 		owners: map[string]map[string]*trigger{},
 	}
 	e.pool = newWatchPool(&e.opts, e.fromWatch)
+	e.polls = newPollPool(logrus.WithField("engine", "poll-pool"), e.fromPoll)
 	return e, nil
 }
 
 // Start runs the engine until ctx ends. It is a controller-runtime Runnable.
 func (e *Engine) Start(ctx context.Context) error {
 	e.pool.start(ctx)
+	e.polls.start(ctx)
 	e.cron.Start()
 	for i := 0; i < e.opts.DispatchWorkers; i++ {
 		go func() {
@@ -172,6 +182,8 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 			nt.subs = newSubscriptions(nt, *spec.Source.Resource, now)
 		case spec.Source.Schedule != nil:
 			schedules = append(schedules, nt)
+		case spec.Source.Poll != nil:
+			nt.poll = newPollSub(nt, *spec.Source.Poll)
 		}
 		next[spec.Name] = nt
 		add = append(add, nt)
@@ -194,6 +206,9 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 	for _, t := range add {
 		for _, s := range t.subs {
 			e.pool.subscribe(s)
+		}
+		if t.poll != nil {
+			e.polls.subscribe(t.poll)
 		}
 	}
 	for _, t := range schedules {
@@ -287,9 +302,26 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 				st.Waiting = w
 			}
 		}
+		if t.poll != nil {
+			st.Waiting = e.polls.waiting(t.poll)
+		}
 		out = append(out, st)
 	}
 	return out
+}
+
+// Polls reports each shared poll by key and how many triggers it serves.
+func (e *Engine) Polls() map[string]int { return e.polls.stats() }
+
+func (e *Engine) fromPoll(s *pollSub, previous, data map[string]interface{}) {
+	e.queue.Add(&firing{t: s.t, ctx: map[string]interface{}{
+		"sourceType": s.t.spec.Source.Poll.Kind,
+		"event":      PollEvent{Type: "changed", Key: s.key},
+		"data":       data,
+		"previous":   previous,
+		"timestamp":  time.Now().Format(time.RFC3339),
+	}})
+	e.changed(s.t.owner)
 }
 
 // Watches reports each shared watch and how many subscriptions it serves.
@@ -298,6 +330,9 @@ func (e *Engine) Watches() map[string]int { return e.pool.stats() }
 func (e *Engine) stop(t *trigger) {
 	for _, s := range t.subs {
 		e.pool.unsubscribe(s)
+	}
+	if t.poll != nil {
+		e.polls.unsubscribe(t.poll)
 	}
 	t.mu.Lock()
 	if t.entry != 0 {
