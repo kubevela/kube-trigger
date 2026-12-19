@@ -1,0 +1,162 @@
+/*
+Copyright 2026 The KubeVela Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+SPDX-License-Identifier: Apache-2.0
+*/
+
+package triggerservice
+
+import (
+	"context"
+	"testing"
+
+	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/engine"
+)
+
+func newEngineReconciler(t *testing.T, objs ...client.Object) *Reconciler {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, standardv1alpha1.AddToScheme(scheme))
+	require.NoError(t, oamv1alpha1.AddToScheme(scheme))
+	action := &oamv1alpha1.Definition{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "trigger-action-record"},
+		Spec: oamv1alpha1.DefinitionSpec{Type: "trigger-action", Templates: map[string]string{
+			"main.cue": "parameter: {message: *\"\" | string}",
+		}},
+	}
+	cli := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&standardv1alpha1.TriggerService{}).
+		WithObjects(append(objs, action)...).Build()
+
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, meta.RESTScopeNamespace)
+	e, err := engine.New(engine.Options{Clients: func(context.Context, string) (dynamic.Interface, meta.RESTMapper, error) {
+		return dyn, mapper, nil
+	}})
+	require.NoError(t, err)
+	return &Reconciler{Client: cli, Scheme: scheme, Engine: e}
+}
+
+func triggerService(worker *standardv1alpha1.Worker, triggers ...standardv1alpha1.TriggerMeta) *standardv1alpha1.TriggerService {
+	return &standardv1alpha1.TriggerService{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "redeploy", UID: "uid-1"},
+		Spec:       standardv1alpha1.TriggerServiceSpec{Worker: worker, Triggers: triggers},
+	}
+}
+
+func onSecret(name, actionType string) standardv1alpha1.TriggerMeta {
+	return standardv1alpha1.TriggerMeta{
+		Name: name,
+		Source: standardv1alpha1.Source{Type: engine.SourceTypeResourceWatcher, Properties: &runtime.RawExtension{
+			Raw: []byte(`{"apiVersion":"v1","kind":"Secret","namespace":"team-a"}`)}},
+		Action: standardv1alpha1.ActionMeta{Type: actionType},
+	}
+}
+
+func reconcile(t *testing.T, r *Reconciler, ts *standardv1alpha1.TriggerService) error {
+	t.Helper()
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ts.Namespace, Name: ts.Name}})
+	return err
+}
+
+func TestTriggerServiceRunsInTheEngine(t *testing.T) {
+	ts := triggerService(nil, onSecret("", "record"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+
+	require.Equal(t, map[string]int{"local//v1, Resource=secrets": 1}, r.Engine.Watches())
+	workers := &appsv1.DeploymentList{}
+	require.NoError(t, r.List(context.Background(), workers))
+	require.Empty(t, workers.Items, "no worker Deployment")
+
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.Equal(t, []standardv1alpha1.TriggerStatus{{Name: "trigger-0"}}, got.Status.Triggers)
+}
+
+func TestABadTriggerIsReportedAndTheOthersRun(t *testing.T) {
+	ts := triggerService(nil, onSecret("good", "record"), onSecret("bad", "no-such-action"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.Len(t, got.Status.Triggers, 2)
+	require.Equal(t, "good", got.Status.Triggers[0].Name)
+	require.Empty(t, got.Status.Triggers[0].Error)
+	require.Contains(t, got.Status.Triggers[1].Error, "no-such-action")
+	require.Equal(t, map[string]int{"local//v1, Resource=secrets": 1}, r.Engine.Watches())
+}
+
+func TestAWorkerFromBeforeTheEngineIsDeleted(t *testing.T) {
+	ts := triggerService(nil, onSecret("", "record"))
+	isController := true
+	worker := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "team-a", Name: "redeploy", Labels: map[string]string{triggerNameLabel: "redeploy"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: standardv1alpha1.GroupVersion.String(), Kind: ownerKind,
+			Name: "redeploy", UID: "uid-1", Controller: &isController}},
+	}}
+	someoneElses := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "team-a", Name: "lookalike", Labels: map[string]string{triggerNameLabel: "redeploy"},
+	}}
+	r := newEngineReconciler(t, ts, worker, someoneElses)
+	require.NoError(t, reconcile(t, r, ts))
+
+	workers := &appsv1.DeploymentList{}
+	require.NoError(t, r.List(context.Background(), workers))
+	require.Len(t, workers.Items, 1)
+	require.Equal(t, "lookalike", workers.Items[0].Name, "only the TriggerService's own worker goes")
+}
+
+func TestAWorkerTakesTheTriggersOutOfTheEngine(t *testing.T) {
+	ts := triggerService(nil, onSecret("", "record"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+	require.NotEmpty(t, r.Engine.Watches())
+
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	got.Spec.Worker = &standardv1alpha1.Worker{}
+	require.NoError(t, r.Update(context.Background(), got))
+	_ = reconcile(t, r, ts) // the worker path needs a worker Definition this test does not install
+	require.Empty(t, r.Engine.Watches())
+}
+
+func TestADeletedTriggerServiceLeavesTheEngine(t *testing.T) {
+	ts := triggerService(nil, onSecret("", "record"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+	require.NoError(t, r.Delete(context.Background(), ts))
+	require.NoError(t, reconcile(t, r, ts))
+	require.Empty(t, r.Engine.Watches())
+}

@@ -132,35 +132,16 @@ func (e *Engine) NeedLeaderElection() bool { return true }
 func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 	compiled := make(map[string]*compiledFilter, len(triggers))
 	for _, t := range triggers {
-		if t.Name == "" {
-			return fmt.Errorf("a trigger needs a name")
-		}
 		if _, dup := compiled[t.Name]; dup {
 			return fmt.Errorf("trigger %s is named twice", t.Name)
 		}
-		if err := t.Source.validate(); err != nil {
-			return fmt.Errorf("trigger %s: %w", t.Name, err)
-		}
-		if r := t.Source.Resource; r != nil && e.opts.Namespace != "" && r.Namespace != e.opts.Namespace {
-			return fmt.Errorf("trigger %s: this engine watches namespace %s only", t.Name, e.opts.Namespace)
-		}
-		if t.Action == nil {
-			return fmt.Errorf("trigger %s needs an action", t.Name)
-		}
-		f, err := compileFilter(t.Filter)
+		f, err := e.validate(t)
 		if err != nil {
-			return fmt.Errorf("trigger %s: filter: %w", t.Name, err)
+			return err
 		}
 		compiled[t.Name] = f
 	}
 	var schedules []*trigger
-	for _, t := range triggers {
-		if t.Source.Schedule != nil {
-			if _, err := cron.ParseStandard(scheduleSpec(*t.Source.Schedule)); err != nil {
-				return fmt.Errorf("trigger %s: schedule: %w", t.Name, err)
-			}
-		}
-	}
 
 	e.mu.Lock()
 	have := e.owners[o.String()]
@@ -220,6 +201,38 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 		t.mu.Unlock()
 	}
 	return nil
+}
+
+// Validate reports whether Sync would take t, so a caller can set aside one
+// bad trigger and sync the rest.
+func (e *Engine) Validate(t Trigger) error {
+	_, err := e.validate(t)
+	return err
+}
+
+func (e *Engine) validate(t Trigger) (*compiledFilter, error) {
+	if t.Name == "" {
+		return nil, fmt.Errorf("a trigger needs a name")
+	}
+	if err := t.Source.validate(); err != nil {
+		return nil, fmt.Errorf("trigger %s: %w", t.Name, err)
+	}
+	if r := t.Source.Resource; r != nil && e.opts.Namespace != "" && r.Namespace != e.opts.Namespace {
+		return nil, fmt.Errorf("trigger %s: this engine watches namespace %s only", t.Name, e.opts.Namespace)
+	}
+	if s := t.Source.Schedule; s != nil {
+		if _, err := cron.ParseStandard(scheduleSpec(*s)); err != nil {
+			return nil, fmt.Errorf("trigger %s: schedule: %w", t.Name, err)
+		}
+	}
+	if t.Action == nil {
+		return nil, fmt.Errorf("trigger %s needs an action", t.Name)
+	}
+	f, err := compileFilter(t.Filter)
+	if err != nil {
+		return nil, fmt.Errorf("trigger %s: filter: %w", t.Name, err)
+	}
+	return f, nil
 }
 
 // Remove drops every trigger o has.

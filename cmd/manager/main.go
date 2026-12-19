@@ -19,14 +19,20 @@ SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
+	"time"
 
 	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
+	"github.com/kubevela/pkg/multicluster"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -34,6 +40,7 @@ import (
 
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/controllers/triggerservice"
+	"github.com/kubevela/kube-trigger/pkg/engine"
 )
 
 var (
@@ -69,6 +76,19 @@ func main() {
 			"A TriggerService annotated "+standardv1alpha1.AnnotationCELExpressions+": \"false\" opts out.")
 	flag.BoolVar(&requireCELExpressionOptIn, "require-cel-expression-opt-in", false,
 		"Only render expressions for TriggerServices annotated "+standardv1alpha1.AnnotationCELExpressions+": \"true\".")
+	var useEngine, keepSecretData bool
+	var watchNamespace string
+	var engineWorkers int
+	var actionTimeout time.Duration
+	flag.BoolVar(&useEngine, "engine", true,
+		"Run every TriggerService that names no worker in this process, sharing one watch per cluster and kind. "+
+			"Off, each TriggerService gets a worker Deployment.")
+	flag.BoolVar(&keepSecretData, "keep-secret-data", false,
+		"Keep Secret values in the engine's watch cache. Off, each value is held as its hash, which filters can compare.")
+	flag.StringVar(&watchNamespace, "watch-namespace", "",
+		"Limit the engine's watches to one namespace, for an install without cluster-wide list rights.")
+	flag.IntVar(&engineWorkers, "engine-workers", 4, "Actions the engine runs at once, across every TriggerService.")
+	flag.DurationVar(&actionTimeout, "action-timeout", time.Minute, "How long one action may run.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -83,12 +103,27 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&triggerservice.Reconciler{
+	r := &triggerservice.Reconciler{
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		CELExpressions:            celExpressions,
 		RequireCELExpressionOptIn: requireCELExpressionOptIn,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if useEngine {
+		e, err := newEngine(mgr, engine.Options{
+			Namespace:      watchNamespace,
+			KeepSecretData: keepSecretData,
+			Workers:        engineWorkers,
+			Timeout:        actionTimeout,
+			OnChange:       func(o engine.Owner) { r.Notify(o) },
+		})
+		if err != nil {
+			setupLog.Error(err, "unable to create the trigger engine")
+			os.Exit(1)
+		}
+		r.Engine = e
+	}
+	if err = r.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TriggerService")
 		os.Exit(1)
 	}
@@ -111,6 +146,24 @@ func main() {
 }
 
 // managerOptions are the manager's options for the given flag values.
+// newEngine makes the trigger engine and adds it to mgr. Its clients reach
+// other clusters through cluster-gateway, by the cluster named in the context.
+func newEngine(mgr ctrl.Manager, opts engine.Options) (*engine.Engine, error) {
+	cfg := rest.CopyConfig(mgr.GetConfig())
+	cfg.Wrap(multicluster.NewTransportWrapper())
+	cli, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	mapper := mgr.GetRESTMapper()
+	opts.Clients = func(context.Context, string) (dynamic.Interface, meta.RESTMapper, error) { return cli, mapper, nil }
+	e, err := engine.New(opts)
+	if err != nil {
+		return nil, err
+	}
+	return e, mgr.Add(e)
+}
+
 func managerOptions(metricsAddr string, probeAddr string, enableLeaderElection bool) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                 scheme,

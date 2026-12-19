@@ -48,6 +48,37 @@ type TriggerService struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	Spec TriggerServiceSpec `json:"spec,omitempty"`
+	// +optional
+	Status TriggerServiceStatus `json:"status,omitempty"`
+}
+
+// TriggerServiceStatus is what the manager knows about each trigger. Only a
+// TriggerService run by the manager, with no worker, has it.
+type TriggerServiceStatus struct {
+	// +optional
+	Triggers []TriggerStatus `json:"triggers,omitempty"`
+}
+
+// TriggerStatus is one trigger's state.
+type TriggerStatus struct {
+	Name string `json:"name"`
+	// +optional
+	LastFired *metav1.Time `json:"lastFired,omitempty"`
+	// LastResult is Succeeded, Failed, or Dropped for an event refused while
+	// the last one ran or the queue was full.
+	// +optional
+	LastResult string `json:"lastResult,omitempty"`
+	// +optional
+	LastError string `json:"lastError,omitempty"`
+	// +optional
+	NextFire *metav1.Time `json:"nextFire,omitempty"`
+	// Waiting says why the trigger cannot fire yet, such as a kind that is
+	// not installed.
+	// +optional
+	Waiting string `json:"waiting,omitempty"`
+	// Error is why the trigger could not be started.
+	// +optional
+	Error string `json:"error,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -61,6 +92,10 @@ type TriggerServiceList struct {
 
 // TriggerMeta is the meta data of a trigger.
 type TriggerMeta struct {
+	// Name is unique in its TriggerService; it defaults to trigger-<index>.
+	// Naming a trigger keeps its watch when triggers before it are removed.
+	// +optional
+	Name   string `json:"name,omitempty"`
 	Source Source `json:"source"`
 	// +optional
 	Filter string     `json:"filter,omitempty"`

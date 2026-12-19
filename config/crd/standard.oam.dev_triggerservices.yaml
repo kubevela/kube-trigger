@@ -64,6 +64,11 @@ spec:
                       type: object
                     filter:
                       type: string
+                    name:
+                      description: |-
+                        Name is unique in its TriggerService; it defaults to trigger-<index>.
+                        Naming a trigger keeps its watch when triggers before it are removed.
+                      type: string
                     source:
                       description: Source defines the Source of trigger.
                       properties:
@@ -92,6 +97,43 @@ spec:
                 type: object
             required:
             - triggers
+            type: object
+          status:
+            description: |-
+              TriggerServiceStatus is what the manager knows about each trigger. Only a
+              TriggerService run by the manager, with no worker, has it.
+            properties:
+              triggers:
+                items:
+                  description: TriggerStatus is one trigger's state.
+                  properties:
+                    error:
+                      description: Error is why the trigger could not be started.
+                      type: string
+                    lastError:
+                      type: string
+                    lastFired:
+                      format: date-time
+                      type: string
+                    lastResult:
+                      description: |-
+                        LastResult is Succeeded, Failed, or Dropped for an event refused while
+                        the last one ran or the queue was full.
+                      type: string
+                    name:
+                      type: string
+                    nextFire:
+                      format: date-time
+                      type: string
+                    waiting:
+                      description: |-
+                        Waiting says why the trigger cannot fire yet, such as a kind that is
+                        not installed.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
             type: object
         type: object
     served: true
