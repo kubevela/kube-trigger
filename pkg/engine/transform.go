@@ -21,6 +21,7 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -58,6 +59,9 @@ func cacheTransform(gvr schema.GroupVersionResource, keepSecrets bool) cache.Tra
 	}
 }
 
+// hashSecretData replaces each value with its hash. A value already hashed is
+// left as it is, since an informer may transform an object more than once;
+// base64 has no colon, so no Secret value starts with hashedPrefix.
 func hashSecretData(obj map[string]interface{}) {
 	delete(obj, "stringData")
 	data, ok := obj["data"].(map[string]interface{})
@@ -66,6 +70,9 @@ func hashSecretData(obj map[string]interface{}) {
 	}
 	for k, v := range data {
 		s, _ := v.(string)
+		if strings.HasPrefix(s, hashedPrefix) {
+			continue
+		}
 		sum := sha256.Sum256([]byte(s))
 		data[k] = hashedPrefix + hex.EncodeToString(sum[:8])
 	}

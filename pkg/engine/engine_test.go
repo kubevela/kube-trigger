@@ -359,3 +359,33 @@ func TestSyncRefuses(t *testing.T) {
 	}
 	require.Empty(t, f.engine.Status(o), "a refused Sync changes nothing")
 }
+
+func TestALabelChangeLeavesSecretDataUnchanged(t *testing.T) {
+	creds := object(secretGVK, "shop", "creds", time.Now().Add(-time.Hour),
+		map[string]interface{}{"data": map[string]interface{}{"password": "aHVudGVyMg=="}})
+	f := newFixture(t, Options{}, creds)
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	tr := secretTrigger("on-secret", "shop", r)
+	tr.Filter = `context.changed.data != _|_`
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+	for i := 0; i < 3; i++ {
+		u := creds.DeepCopy()
+		u.SetLabels(map[string]string{"n": string(rune('a' + i))})
+		f.update(u)
+	}
+	time.Sleep(500 * time.Millisecond)
+	require.Equal(t, 0, r.count(), "only labels changed")
+}
+
+func TestHashingIsIdempotent(t *testing.T) {
+	obj := map[string]interface{}{"data": map[string]interface{}{"password": "aHVudGVyMg=="}}
+	hashSecretData(obj)
+	once := obj["data"].(map[string]interface{})["password"]
+	hashSecretData(obj)
+	require.Equal(t, once, obj["data"].(map[string]interface{})["password"])
+}
