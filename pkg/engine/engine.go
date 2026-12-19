@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -166,9 +167,10 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 		}
 		nt := &trigger{owner: o, name: spec.Name, spec: spec, filter: compiled[spec.Name],
 			status: TriggerStatus{Name: spec.Name}, debounce: map[string]*time.Timer{}}
-		if r := spec.Source.Resource; r != nil {
-			nt.subs = newSubscriptions(nt, *r, now)
-		} else {
+		switch {
+		case spec.Source.Resource != nil:
+			nt.subs = newSubscriptions(nt, *spec.Source.Resource, now)
+		case spec.Source.Schedule != nil:
 			schedules = append(schedules, nt)
 		}
 		next[spec.Name] = nt
@@ -339,6 +341,32 @@ func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Ob
 	t.mu.Unlock()
 }
 
+// Emit hands o's triggers with an owner source of this kind an event, such as
+// an Application's phase changing; data is the event's context.data.
+func (e *Engine) Emit(o Owner, kind, event string, data interface{}) {
+	e.mu.Lock()
+	var fire []*trigger
+	for _, t := range e.owners[o.String()] {
+		src := t.spec.Source.Owner
+		if src == nil || src.Kind != kind {
+			continue
+		}
+		if len(src.Events) == 0 || slices.Contains(src.Events, event) {
+			fire = append(fire, t)
+		}
+	}
+	e.mu.Unlock()
+	now := time.Now().Format(time.RFC3339)
+	for _, t := range fire {
+		e.queue.Add(&firing{t: t, ctx: map[string]interface{}{
+			"sourceType": kind,
+			"event":      OwnerEvent{Type: event},
+			"data":       data,
+			"timestamp":  now,
+		}})
+	}
+}
+
 // CronEvent is the event a schedule fires with.
 type CronEvent struct {
 	Schedule  string      `json:"schedule"`
@@ -386,6 +414,14 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	t.mu.Lock()
 	if spec.Concurrency == ConcurrencyForbid && t.running > 0 {
 		t.status.LastResult = ResultDropped
+		t.status.LastError = "the last firing was still running"
+		t.mu.Unlock()
+		e.changed(t.owner)
+		return
+	}
+	if last := t.status.LastFired; spec.Cooldown > 0 && last != nil && now.Before(last.Add(spec.Cooldown)) {
+		t.status.LastResult = ResultDropped
+		t.status.LastError = "cooling down until " + last.Add(spec.Cooldown).UTC().Format(time.RFC3339)
 		t.mu.Unlock()
 		e.changed(t.owner)
 		return

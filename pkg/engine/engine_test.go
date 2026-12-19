@@ -389,3 +389,70 @@ func TestHashingIsIdempotent(t *testing.T) {
 	hashSecretData(obj)
 	require.Equal(t, once, obj["data"].(map[string]interface{})["password"])
 }
+
+func ownerTrigger(name string, events []string, a Action) Trigger {
+	return Trigger{Name: name, Source: Source{Owner: &OwnerSource{Kind: "application", Events: events}}, Action: a}
+}
+
+func TestEmitFiresOnlyTheOwnersMatchingTriggers(t *testing.T) {
+	f := newFixture(t, Options{})
+	a, b := Owner{Kind: "Application", Namespace: "a", Name: "app"}, Owner{Kind: "Application", Namespace: "b", Name: "app"}
+	onFailed, onHealthy, other := &recorder{}, &recorder{}, &recorder{}
+	require.NoError(t, f.engine.Sync(a, []Trigger{
+		ownerTrigger("on-failed", []string{"workflowFailed"}, onFailed),
+		ownerTrigger("on-healthy", []string{"running"}, onHealthy),
+	}))
+	require.NoError(t, f.engine.Sync(b, []Trigger{ownerTrigger("on-failed", []string{"workflowFailed"}, other)}))
+
+	f.engine.Emit(a, "application", "workflowFailed", map[string]interface{}{"previous": "runningWorkflow"})
+	require.Eventually(t, func() bool { return onFailed.count() == 1 }, 2*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	require.Zero(t, onHealthy.count())
+	require.Zero(t, other.count(), "another owner's trigger fired")
+	ev := onFailed.last().Context
+	require.Equal(t, "application", ev["sourceType"])
+	require.Equal(t, "workflowFailed", ev["event"].(OwnerEvent).Type)
+	require.Equal(t, "runningWorkflow", ev["data"].(map[string]interface{})["previous"])
+
+	f.engine.Emit(a, "resource", "workflowFailed", nil)
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, 1, onFailed.count(), "an event of another kind fired")
+}
+
+func TestEmitWithNoEventsListedFiresOnEach(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	require.NoError(t, f.engine.Sync(o, []Trigger{ownerTrigger("any", nil, r)}))
+	f.engine.Emit(o, "application", "unhealthy", nil)
+	f.engine.Emit(o, "application", "running", nil)
+	require.Eventually(t, func() bool { return r.count() == 2 }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestCooldownDropsFiringsTooSoonAfterTheLast(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	tr := ownerTrigger("rollback", []string{"workflowFailed"}, r)
+	tr.Cooldown = 300 * time.Millisecond
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+
+	f.engine.Emit(o, "application", "workflowFailed", nil)
+	require.Eventually(t, func() bool { return r.count() == 1 }, 2*time.Second, 10*time.Millisecond)
+	f.engine.Emit(o, "application", "workflowFailed", nil)
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, 1, r.count(), "fired inside the cooldown")
+	st := f.engine.Status(o)[0]
+	require.Equal(t, ResultDropped, st.LastResult)
+	require.Contains(t, st.LastError, "cooling down until")
+
+	time.Sleep(300 * time.Millisecond)
+	f.engine.Emit(o, "application", "workflowFailed", nil)
+	require.Eventually(t, func() bool { return r.count() == 2 }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestOwnerSourceNeedsAKind(t *testing.T) {
+	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Owner: &OwnerSource{}}, Action: &recorder{}}), "kind")
+	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Owner: &OwnerSource{Kind: "application"},
+		Schedule: &ScheduleSource{Schedule: "@every 1m"}}, Action: &recorder{}}), "exactly one")
+}

@@ -60,14 +60,33 @@ type Trigger struct {
 	Action Action
 	// Debounce fires once for a burst of events on one object, with the last
 	// of them, after the object has been quiet this long. Zero fires each.
-	Debounce    time.Duration
+	Debounce time.Duration
+	// Cooldown drops an event that passes the filter less than this long after
+	// the trigger last fired. Zero has none.
+	Cooldown    time.Duration
 	Concurrency Concurrency
 }
 
-// Source says what fires a trigger: a resource watch or a schedule, exactly one.
+// Source says what fires a trigger: a resource watch, a schedule, or events
+// about the owner itself, exactly one.
 type Source struct {
 	Resource *ResourceSource
 	Schedule *ScheduleSource
+	Owner    *OwnerSource
+}
+
+// OwnerSource fires on events the engine's caller emits about the owner, such
+// as an Application's phase changing (Engine.Emit).
+type OwnerSource struct {
+	// Kind names the events, such as application.
+	Kind string
+	// Events to fire on; empty is every event of the kind.
+	Events []string
+}
+
+// OwnerEvent is the event of an owner source.
+type OwnerEvent struct {
+	Type string `json:"type"`
 }
 
 // ResourceSource fires on changes to objects of one kind.
@@ -201,8 +220,12 @@ func (o *Options) defaults() {
 
 func (s Source) validate() error {
 	switch {
-	case s.Resource != nil && s.Schedule != nil:
-		return fmt.Errorf("a source is a resource watch or a schedule, not both")
+	case countSet(s.Resource != nil, s.Schedule != nil, s.Owner != nil) > 1:
+		return fmt.Errorf("a source is exactly one of a resource watch, a schedule or owner events")
+	case s.Owner != nil:
+		if s.Owner.Kind == "" {
+			return fmt.Errorf("an owner source needs a kind")
+		}
 	case s.Resource != nil:
 		if s.Resource.APIVersion == "" || s.Resource.Kind == "" {
 			return fmt.Errorf("a resource source needs apiVersion and kind")
@@ -215,4 +238,14 @@ func (s Source) validate() error {
 		return fmt.Errorf("a trigger needs a source")
 	}
 	return nil
+}
+
+func countSet(set ...bool) int {
+	n := 0
+	for _, b := range set {
+		if b {
+			n++
+		}
+	}
+	return n
 }
