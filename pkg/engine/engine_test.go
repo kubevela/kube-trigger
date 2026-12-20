@@ -537,7 +537,13 @@ func TestOwnersShareOnePoll(t *testing.T) {
 	f.engine.Remove(a)
 	f.engine.Remove(b)
 	require.Empty(t, f.engine.Polls(), "the poll stops with its last trigger")
+	// A poll already in flight may still land; after that, none follow.
 	n := ta.polls()
+	require.Eventually(t, func() bool {
+		n2 := ta.polls()
+		defer func() { n = n2 }()
+		return n2 == n
+	}, time.Second, 50*time.Millisecond)
 	time.Sleep(100 * time.Millisecond)
 	require.Equal(t, n, ta.polls())
 }

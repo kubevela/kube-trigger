@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	rwtypes "github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher/types"
@@ -44,4 +45,17 @@ func TestParseSource(t *testing.T) {
 	require.ErrorContains(t, err, "no source type")
 	_, err = ParseSource(SourceTypeCron, raw(`{"schedule":5}`))
 	require.Error(t, err)
+}
+
+func TestParseSourceReadsAnObjectExtension(t *testing.T) {
+	got, err := ParseSource(SourceTypeCron, &runtime.RawExtension{Object: &unstructured.Unstructured{
+		Object: map[string]interface{}{"schedule": "0 2 * * *"}}})
+	require.NoError(t, err)
+	require.Equal(t, "0 2 * * *", got.Schedule.Schedule)
+}
+
+func TestAScheduleWithItsOwnTimeZoneKeepsIt(t *testing.T) {
+	s := ScheduleSource{Schedule: "TZ=Asia/Tokyo 0 2 * * *", TimeZone: "Europe/Dublin"}
+	require.Equal(t, "TZ=Asia/Tokyo 0 2 * * *", scheduleSpec(s))
+	require.NoError(t, Check(Trigger{Name: "x", Source: Source{Schedule: &s}, Action: &recorder{}}))
 }

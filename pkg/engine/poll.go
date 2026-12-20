@@ -36,6 +36,9 @@ type sharedPoll struct {
 	target PollTarget
 	subs   map[*pollSub]bool
 	cancel context.CancelFunc
+	// wake cuts the wait short when a subscriber asks to poll more often.
+	wake chan struct{}
+	wait time.Duration
 
 	known  bool
 	state  string
@@ -47,6 +50,7 @@ type sharedPoll struct {
 type pollSub struct {
 	t        *trigger
 	key      string
+	kind     string
 	interval time.Duration
 	target   PollTarget
 
@@ -62,14 +66,16 @@ type pollSub struct {
 type pollPool struct {
 	logger  *logrus.Entry
 	deliver func(s *pollSub, previous, data map[string]interface{})
+	// notify reports a change to an owner's status that fired nothing.
+	notify func(Owner)
 
 	mu    sync.Mutex
 	ctx   context.Context
 	polls map[string]*sharedPoll
 }
 
-func newPollPool(logger *logrus.Entry, deliver func(*pollSub, map[string]interface{}, map[string]interface{})) *pollPool {
-	return &pollPool{logger: logger, deliver: deliver, polls: map[string]*sharedPoll{}}
+func newPollPool(logger *logrus.Entry, deliver func(*pollSub, map[string]interface{}, map[string]interface{}), notify func(Owner)) *pollPool {
+	return &pollPool{logger: logger, deliver: deliver, notify: notify, polls: map[string]*sharedPoll{}}
 }
 
 func newPollSub(t *trigger, s PollSource, recorded map[string]interface{}) *pollSub {
@@ -77,7 +83,7 @@ func newPollSub(t *trigger, s PollSource, recorded map[string]interface{}) *poll
 	if interval <= 0 {
 		interval = DefaultPollInterval
 	}
-	return &pollSub{t: t, key: s.Target.Key(), interval: interval, target: s.Target, recorded: recorded}
+	return &pollSub{t: t, key: s.Target.Key(), kind: s.Kind, interval: interval, target: s.Target, recorded: recorded}
 }
 
 func (p *pollPool) start(ctx context.Context) {
@@ -90,22 +96,31 @@ func (p *pollPool) start(ctx context.Context) {
 }
 
 // subscribe adds s to the poll of its key, starting one if none runs. A poll
-// that has already reported gives s its state at once, without firing.
-func (p *pollPool) subscribe(s *pollSub) {
+// that has already reported gives s its state at once, which fires only when
+// it differs from what s's trigger recorded; the caller delivers that.
+func (p *pollPool) subscribe(s *pollSub) (previous, data map[string]interface{}, fire bool) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	sp, ok := p.polls[s.key]
 	if !ok {
-		sp = &sharedPoll{key: s.key, target: s.target, subs: map[*pollSub]bool{}}
+		sp = &sharedPoll{key: s.key, target: s.target, subs: map[*pollSub]bool{}, wake: make(chan struct{}, 1)}
 		p.polls[s.key] = sp
 		if p.ctx != nil {
 			p.run(sp)
 		}
 	}
 	sp.subs[s] = true
-	if sp.known {
-		p.apply(sp, s)
+	if sp.wait > 0 && s.interval < sp.wait {
+		select {
+		case sp.wake <- struct{}{}:
+		default:
+		}
 	}
-	p.mu.Unlock()
+	if !sp.known {
+		return nil, nil, false
+	}
+	previous, fire = p.apply(sp, s)
+	return previous, sp.data, fire
 }
 
 func (p *pollPool) unsubscribe(s *pollSub) {
@@ -137,14 +152,32 @@ func (p *pollPool) run(sp *sharedPoll) {
 			if ctx.Err() != nil {
 				return
 			}
-			wait := p.observe(sp, res, err)
-			select {
-			case <-ctx.Done():
+			polled := time.Now()
+			if !p.sleep(ctx, sp, polled, p.observe(sp, res, err)) {
 				return
-			case <-time.After(wait):
 			}
 		}
 	}()
+}
+
+// sleep waits until the next poll is due, which a subscriber asking for a
+// shorter interval brings forward, reporting false once ctx ends.
+func (p *pollPool) sleep(ctx context.Context, sp *sharedPoll, polled time.Time, wait time.Duration) bool {
+	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+			return true
+		case <-sp.wake:
+			timer.Stop()
+			if wait = p.interval(sp) - time.Since(polled); wait <= 0 {
+				return true
+			}
+		}
+	}
 }
 
 // observe records a poll's result on every subscriber and delivers the
@@ -155,29 +188,53 @@ func (p *pollPool) observe(sp *sharedPoll, res PollResult, err error) time.Durat
 		previous, data map[string]interface{}
 	}
 	var changes []change
+	quiet := map[Owner]bool{}
 	p.mu.Lock()
+	if err != nil {
+		p.logger.Warnf("poll of %s failed: %s", sp.key, err)
+		for s := range sp.subs {
+			waiting := "the last poll failed: " + err.Error()
+			if s.waiting != waiting {
+				s.waiting = waiting
+				quiet[s.t.owner] = true
+			}
+		}
+	} else {
+		sp.known, sp.state, sp.data, sp.allows = true, res.State, res.Data, res.Allows
+		for s := range sp.subs {
+			waiting, seeded, baseline := s.waiting, s.seeded, s.baseline
+			if previous, fire := p.apply(sp, s); fire {
+				changes = append(changes, change{s, previous, res.Data})
+			} else if s.waiting != waiting || s.seeded != seeded || s.baseline != baseline {
+				quiet[s.t.owner] = true
+			}
+		}
+	}
+	sp.wait = p.minInterval(sp)
+	p.mu.Unlock()
+	for _, c := range changes {
+		p.deliver(c.s, c.previous, c.data)
+	}
+	for o := range quiet {
+		p.notify(o)
+	}
+	return sp.wait
+}
+
+func (p *pollPool) interval(sp *sharedPoll) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.minInterval(sp)
+}
+
+// minInterval is the shortest interval sp's subscribers ask for. Called with
+// p.mu held.
+func (p *pollPool) minInterval(sp *sharedPoll) time.Duration {
 	wait := time.Duration(0)
 	for s := range sp.subs {
 		if wait == 0 || s.interval < wait {
 			wait = s.interval
 		}
-	}
-	if err != nil {
-		p.logger.Warnf("poll of %s failed: %s", sp.key, err)
-		for s := range sp.subs {
-			s.waiting = "the last poll failed: " + err.Error()
-		}
-	} else {
-		sp.known, sp.state, sp.data, sp.allows = true, res.State, res.Data, res.Allows
-		for s := range sp.subs {
-			if previous, fire := p.apply(sp, s); fire {
-				changes = append(changes, change{s, previous, res.Data})
-			}
-		}
-	}
-	p.mu.Unlock()
-	for _, c := range changes {
-		p.deliver(c.s, c.previous, c.data)
 	}
 	if wait == 0 {
 		wait = DefaultPollInterval

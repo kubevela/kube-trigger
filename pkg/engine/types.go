@@ -246,8 +246,8 @@ type Options struct {
 	QueueSize    int
 	PerWorkerQPS int
 	Timeout      time.Duration
-	// RetryFailed runs a failed action again, up to MaxRetries times, the
-	// first RetryDelay after it failed; off by default.
+	// RetryFailed runs a failed action again, up to MaxRetries times (zero
+	// runs it once), the first RetryDelay after it failed; off by default.
 	RetryFailed bool
 	MaxRetries  int
 	RetryDelay  time.Duration
@@ -264,28 +264,28 @@ type Options struct {
 }
 
 func (o *Options) defaults() {
-	if o.DispatchWorkers == 0 {
+	if o.DispatchWorkers <= 0 {
 		o.DispatchWorkers = 4
 	}
-	if o.Workers == 0 {
+	if o.Workers <= 0 {
 		o.Workers = 4
 	}
-	if o.QueueSize == 0 {
+	if o.QueueSize <= 0 {
 		o.QueueSize = 1000
 	}
-	if o.PerWorkerQPS == 0 {
+	if o.PerWorkerQPS <= 0 {
 		o.PerWorkerQPS = 10
 	}
-	if o.Timeout == 0 {
+	if o.Timeout <= 0 {
 		o.Timeout = 60 * time.Second
 	}
-	if o.RetryDelay == 0 {
+	if o.RetryDelay <= 0 {
 		o.RetryDelay = time.Second
 	}
-	if o.MaxRetries == 0 {
-		o.MaxRetries = 5
+	if o.MaxRetries < 0 {
+		o.MaxRetries = 0
 	}
-	if o.RetryInterval == 0 {
+	if o.RetryInterval <= 0 {
 		o.RetryInterval = 30 * time.Second
 	}
 }
@@ -298,6 +298,9 @@ func (s Source) validate() error {
 		if s.Poll.Target == nil {
 			return fmt.Errorf("a poll source needs a target")
 		}
+		if s.Poll.Kind == "" {
+			return fmt.Errorf("a poll source needs a kind")
+		}
 	case s.Owner != nil:
 		if s.Owner.Kind == "" {
 			return fmt.Errorf("an owner source needs a kind")
@@ -305,6 +308,13 @@ func (s Source) validate() error {
 	case s.Resource != nil:
 		if s.Resource.APIVersion == "" || s.Resource.Kind == "" {
 			return fmt.Errorf("a resource source needs apiVersion and kind")
+		}
+		for _, ev := range s.Resource.Events {
+			switch ev {
+			case rwtypes.EventTypeCreate, rwtypes.EventTypeUpdate, rwtypes.EventTypeDelete:
+			default:
+				return fmt.Errorf("a resource source fires on create, update or delete, not %q", ev)
+			}
 		}
 	case s.Schedule != nil:
 		if s.Schedule.Schedule == "" {

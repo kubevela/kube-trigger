@@ -58,6 +58,10 @@ type ResourceInput struct {
 type PollInput struct {
 	Previous map[string]interface{}
 	Current  map[string]interface{}
+	// PreviousState and CurrentState are the polls' PollResult.State, which
+	// the engine compares to decide a change. Both empty, the data is compared.
+	PreviousState string
+	CurrentState  string
 	// Key is the shared poll's key, as the event carries it.
 	Key string
 }
@@ -210,6 +214,10 @@ func evaluatePoll(src PollSource, in PollInput) Evaluation {
 	switch {
 	case in.Previous == nil:
 		return Evaluation{Context: c, Skipped: "the first poll is the baseline"}
+	case in.PreviousState != "" || in.CurrentState != "":
+		if in.PreviousState == in.CurrentState {
+			return Evaluation{Context: c, Skipped: "the poll reported no change"}
+		}
 	case reflect.DeepEqual(in.Previous, in.Current):
 		return Evaluation{Context: c, Skipped: "the poll reported no change"}
 	}

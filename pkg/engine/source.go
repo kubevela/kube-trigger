@@ -44,9 +44,12 @@ type scheduleProperties struct {
 func ParseSource(typ string, properties *runtime.RawExtension) (Source, error) {
 	var raw []byte
 	if properties != nil {
-		raw = properties.Raw
+		var err error
+		if raw, err = properties.MarshalJSON(); err != nil {
+			return Source{}, fmt.Errorf("properties of %s: %w", typ, err)
+		}
 	}
-	if len(raw) == 0 {
+	if len(raw) == 0 || string(raw) == "null" {
 		raw = []byte("{}")
 	}
 	switch typ {

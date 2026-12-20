@@ -24,6 +24,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,11 +65,14 @@ type trigger struct {
 	name  string
 
 	// mu guards what Sync may swap in place and what firing records.
-	mu       sync.Mutex
-	spec     Trigger
-	filter   *compiledFilter
-	running  int
-	status   TriggerStatus
+	mu      sync.Mutex
+	spec    Trigger
+	filter  *compiledFilter
+	running int
+	status  TriggerStatus
+	// stopped is set once the trigger is removed or replaced, so firings
+	// already queued for it are dropped.
+	stopped  bool
 	debounce map[string]*time.Timer
 
 	subs  []*subscription
@@ -132,7 +136,7 @@ func New(opts Options) (*Engine, error) {
 		owners: map[string]map[string]*trigger{},
 	}
 	e.pool = newWatchPool(&e.opts, e.fromWatch)
-	e.polls = newPollPool(logrus.WithField("engine", "poll-pool"), e.fromPoll)
+	e.polls = newPollPool(logrus.WithField("engine", "poll-pool"), e.fromPoll, e.changed)
 	return e, nil
 }
 
@@ -235,11 +239,13 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 			e.pool.subscribe(s)
 		}
 		if t.poll != nil {
-			e.polls.subscribe(t.poll)
+			if previous, data, fire := e.polls.subscribe(t.poll); fire {
+				e.fromPoll(t.poll, previous, data)
+			}
 		}
 	}
 	for _, t := range schedules {
-		id, _ := e.cron.AddFunc(scheduleSpec(*t.spec.Source.Schedule), e.fromSchedule(t))
+		id, _ := e.cron.AddFunc(scheduleSpec(*t.spec.Source.Schedule), e.fromSchedule(t, *t.spec.Source.Schedule))
 		t.mu.Lock()
 		t.entry = id
 		t.mu.Unlock()
@@ -287,6 +293,14 @@ func check(t Trigger) (*compiledFilter, error) {
 	if t.Action == nil {
 		return nil, fmt.Errorf("trigger %s needs an action", t.Name)
 	}
+	switch t.Concurrency {
+	case ConcurrencySerial, ConcurrencyAllow, ConcurrencyForbid:
+	default:
+		return nil, fmt.Errorf("trigger %s: concurrency is Allow, Forbid or unset, not %q", t.Name, t.Concurrency)
+	}
+	if t.Debounce < 0 || t.Cooldown < 0 {
+		return nil, fmt.Errorf("trigger %s: debounce and cooldown cannot be negative", t.Name)
+	}
 	f, err := compileFilter(t.Filter)
 	if err != nil {
 		return nil, fmt.Errorf("trigger %s: filter: %w", t.Name, err)
@@ -319,6 +333,7 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 		t.mu.Lock()
 		st, entry := t.status, t.entry
 		st.History = slices.Clone(st.History)
+		st.Observed = maps.Clone(st.Observed)
 		t.mu.Unlock()
 		if entry != 0 {
 			if next := e.cron.Entry(entry).Next; !next.IsZero() {
@@ -342,7 +357,7 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 func (e *Engine) Polls() map[string]int { return e.polls.stats() }
 
 func (e *Engine) fromPoll(s *pollSub, previous, data map[string]interface{}) {
-	e.queue.Add(&firing{t: s.t, ctx: pollContext(s.t.spec.Source.Poll.Kind, s.key, previous, data)})
+	e.queue.Add(&firing{t: s.t, ctx: pollContext(s.kind, s.key, previous, data)})
 	e.changed(s.t.owner)
 }
 
@@ -357,6 +372,7 @@ func (e *Engine) stop(t *trigger) {
 		e.polls.unsubscribe(t.poll)
 	}
 	t.mu.Lock()
+	t.stopped = true
 	if t.entry != 0 {
 		e.cron.Remove(t.entry)
 	}
@@ -417,9 +433,8 @@ type CronEvent struct {
 	TimeFired metav1.Time `json:"timeFired"`
 }
 
-func (e *Engine) fromSchedule(t *trigger) func() {
+func (e *Engine) fromSchedule(t *trigger, s ScheduleSource) func() {
 	return func() {
-		s := t.spec.Source.Schedule
 		ev := CronEvent{Schedule: s.Schedule, TimeZone: s.TimeZone, TimeFired: metav1.Now()}
 		e.queue.Add(&firing{t: t, ctx: cronContext(ev)})
 	}
@@ -439,8 +454,11 @@ func (e *Engine) dispatchNext(ctx context.Context) bool {
 // the executor.
 func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{}) {
 	t.mu.Lock()
-	spec, f := t.spec, t.filter
+	spec, f, stopped := t.spec, t.filter, t.stopped
 	t.mu.Unlock()
+	if stopped {
+		return
+	}
 	kept, err := f.match(ctx, c)
 	if err != nil {
 		e.logger.Errorf("trigger %s of %s: filter: %s", t.name, t.owner, err)
@@ -450,6 +468,10 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	}
 	now := time.Now()
 	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		return
+	}
 	if spec.Concurrency == ConcurrencyForbid && t.running > 0 {
 		t.status.LastResult = ResultDropped
 		t.status.LastError = "the last firing was still running"
@@ -473,7 +495,11 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 		ev: Event{Owner: t.owner, Trigger: t.name, Context: c}})
 	if err != nil {
 		e.finish(t, now, ResultDropped, err)
+		return
 	}
+	// The owner records the firing before the action ends, so a restart in
+	// between keeps its cooldown.
+	e.changed(t.owner)
 }
 
 func (e *Engine) finish(t *trigger, fired time.Time, r Result, err error) {
@@ -518,12 +544,24 @@ type job struct {
 	ev          Event
 	// fired is when the event was handed to the action.
 	fired time.Time
+	// attempts counts the executor's runs of this job, retries included.
+	attempts int
 }
 
 func (j *job) Type() string { return "trigger" }
 func (j *job) ID() string   { return j.t.owner.String() + "/" + j.t.name }
 func (j *job) Run(ctx context.Context) error {
 	err := j.action.Run(ctx, j.ev)
+	if err == nil {
+		// The executor fails a job that ran past its deadline.
+		err = ctx.Err()
+	}
+	j.attempts++
+	// The executor runs a failed job again while it has retries left, so a
+	// firing has one result: its last run's.
+	if err != nil && j.e.opts.RetryFailed && j.attempts <= j.e.opts.MaxRetries {
+		return err
+	}
 	r := ResultSucceeded
 	if err != nil {
 		r = ResultFailed
@@ -567,7 +605,13 @@ func (f *compiledFilter) match(ctx context.Context, c map[string]interface{}) (b
 	}
 }
 
+// scheduleSpec is the schedule as cron reads it. A schedule written with its
+// own TZ= or CRON_TZ= keeps it, and TimeZone is ignored, as the cronjob source
+// does.
 func scheduleSpec(s ScheduleSource) string {
+	if strings.HasPrefix(s.Schedule, "TZ=") || strings.HasPrefix(s.Schedule, "CRON_TZ=") {
+		return s.Schedule
+	}
 	if s.TimeZone != "" {
 		return "TZ=" + s.TimeZone + " " + s.Schedule
 	}

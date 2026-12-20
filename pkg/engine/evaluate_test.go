@@ -171,3 +171,18 @@ func TestEvaluateBuildsTheContextTheEngineFiresWith(t *testing.T) {
 	require.Equal(t, live["data"].(*unstructured.Unstructured).Object["data"],
 		res.Context["data"].(*unstructured.Unstructured).Object["data"])
 }
+
+func TestEvaluateAPollComparesStates(t *testing.T) {
+	tr := pollTrigger("new-digest", newFakeTarget("repo", "1.0.0"), &recorder{})
+	data := map[string]interface{}{"tag": "latest"}
+	moved, err := Evaluate(context.Background(), tr, Input{Poll: &PollInput{
+		Previous: data, Current: data, PreviousState: "sha256:a", CurrentState: "sha256:b"}})
+	require.NoError(t, err)
+	require.True(t, moved.Fires, "the state moved though the data did not")
+
+	same, err := Evaluate(context.Background(), tr, Input{Poll: &PollInput{
+		Previous: map[string]interface{}{"seen": "1"}, Current: map[string]interface{}{"seen": "2"},
+		PreviousState: "sha256:a", CurrentState: "sha256:a"}})
+	require.NoError(t, err)
+	require.False(t, same.Fires, "the state held though the data changed")
+}
