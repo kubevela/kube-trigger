@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -292,6 +293,7 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 	for _, t := range ts {
 		t.mu.Lock()
 		st, entry := t.status, t.entry
+		st.History = slices.Clone(st.History)
 		t.mu.Unlock()
 		if entry != 0 {
 			if next := e.cron.Entry(entry).Next; !next.IsZero() {
@@ -426,6 +428,7 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	if spec.Concurrency == ConcurrencyForbid && t.running > 0 {
 		t.status.LastResult = ResultDropped
 		t.status.LastError = "the last firing was still running"
+		t.record(Firing{Time: now, Result: ResultDropped, Error: t.status.LastError})
 		t.mu.Unlock()
 		e.changed(t.owner)
 		return
@@ -433,6 +436,7 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	if last := t.status.LastFired; spec.Cooldown > 0 && last != nil && now.Before(last.Add(spec.Cooldown)) {
 		t.status.LastResult = ResultDropped
 		t.status.LastError = "cooling down until " + last.Add(spec.Cooldown).UTC().Format(time.RFC3339)
+		t.record(Firing{Time: now, Result: ResultDropped, Error: t.status.LastError})
 		t.mu.Unlock()
 		e.changed(t.owner)
 		return
@@ -440,14 +444,14 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	t.running++
 	t.status.LastFired = &now
 	t.mu.Unlock()
-	err = e.exe.AddJob(&job{e: e, t: t, action: spec.Action, concurrency: spec.Concurrency,
+	err = e.exe.AddJob(&job{e: e, t: t, action: spec.Action, concurrency: spec.Concurrency, fired: now,
 		ev: Event{Owner: t.owner, Trigger: t.name, Context: c}})
 	if err != nil {
-		e.finish(t, ResultDropped, err)
+		e.finish(t, now, ResultDropped, err)
 	}
 }
 
-func (e *Engine) finish(t *trigger, r Result, err error) {
+func (e *Engine) finish(t *trigger, fired time.Time, r Result, err error) {
 	t.mu.Lock()
 	t.running--
 	t.status.LastResult = r
@@ -455,8 +459,18 @@ func (e *Engine) finish(t *trigger, r Result, err error) {
 	if err != nil {
 		t.status.LastError = err.Error()
 	}
+	t.record(Firing{Time: fired, Result: r, Error: t.status.LastError})
 	t.mu.Unlock()
 	e.changed(t.owner)
+}
+
+// record puts f first in t's history, keeping HistoryLength. Called with t.mu held.
+func (t *trigger) record(f Firing) {
+	h := append([]Firing{f}, t.status.History...)
+	if len(h) > HistoryLength {
+		h = h[:HistoryLength]
+	}
+	t.status.History = h
 }
 
 func (e *Engine) changed(o Owner) {
@@ -473,6 +487,8 @@ type job struct {
 	action      Action
 	concurrency Concurrency
 	ev          Event
+	// fired is when the event was handed to the action.
+	fired time.Time
 }
 
 func (j *job) Type() string { return "trigger" }
@@ -483,7 +499,7 @@ func (j *job) Run(ctx context.Context) error {
 	if err != nil {
 		r = ResultFailed
 	}
-	j.e.finish(j.t, r, err)
+	j.e.finish(j.t, j.fired, r, err)
 	return err
 }
 func (j *job) AllowConcurrency() bool { return j.concurrency == ConcurrencyAllow }

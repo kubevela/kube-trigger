@@ -204,6 +204,20 @@ type TriggerStatus struct {
 	// Waiting says why the trigger cannot fire yet, such as a kind that is not
 	// installed; empty when it is watching.
 	Waiting string
+	// History is the trigger's last HistoryLength firings, newest first,
+	// those dropped included.
+	History []Firing
+}
+
+// HistoryLength is how many firings a trigger's History keeps.
+const HistoryLength = 5
+
+// Firing is one event that passed the filter and what came of it.
+type Firing struct {
+	// Time the event was handed to the action, or dropped.
+	Time   time.Time
+	Result Result
+	Error  string
 }
 
 // ClusterClients returns the clients for a cluster. The engine lists and
