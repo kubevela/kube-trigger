@@ -750,8 +750,9 @@ Default: `true`
 - **A TriggerService run by a worker has no status.** `kubectl get triggerservice` shows a name and an age. To see
   whether a trigger is running and what its events led to, read the worker's log. One run in the manager's engine has
   a status per trigger.
-- **A change while no engine runs fires nothing.** An object changed during a manager restart or leader handover does
-  not fire a resource trigger, and a schedule missed in that time is not made up.
+- **A watched object changed while no engine runs fires nothing.** An object changed during a manager restart or leader
+  handover does not fire a resource trigger, and a schedule missed in that time is not made up. A poll source catches
+  up: its first poll after the restart fires if what it finds differs from what the status recorded.
 - **Worker settings are read once.** `spec.worker.properties` and the CEL annotation take effect when the worker is
   created ([#74](https://github.com/kubevela/kube-trigger/issues/74)).
 - **A CUE filter written as a constraint on `context` keeps every event**
