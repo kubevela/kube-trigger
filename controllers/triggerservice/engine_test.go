@@ -21,6 +21,7 @@ package triggerservice
 import (
 	"context"
 	"testing"
+	"time"
 
 	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/require"
@@ -159,4 +160,59 @@ func TestADeletedTriggerServiceLeavesTheEngine(t *testing.T) {
 	require.NoError(t, r.Delete(context.Background(), ts))
 	require.NoError(t, reconcile(t, r, ts))
 	require.Empty(t, r.Engine.Watches())
+}
+
+func TestASuspendedTriggerDoesNotRun(t *testing.T) {
+	paused := onSecret("paused", "record")
+	paused.Suspend = true
+	ts := triggerService(nil, onSecret("running", "record"), paused)
+	ts.Spec.Triggers[0].Source.Properties = &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"Secret","namespace":"team-b"}`)}
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+
+	require.Equal(t, map[string]int{"local//v1, Resource=secrets": 1}, r.Engine.Watches(), "only the running trigger watches")
+	require.Len(t, r.Engine.Status(ownerOf(client.ObjectKeyFromObject(ts), ts.UID)), 1)
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.False(t, got.Status.Triggers[0].Suspended)
+	require.True(t, got.Status.Triggers[1].Suspended)
+	require.Equal(t, "2 (1 suspended)", got.Status.Summary)
+}
+
+func TestStatusCountsWhatIsFailing(t *testing.T) {
+	ts := triggerService(nil, onSecret("good", "record"), onSecret("bad", "no-such-action"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.Equal(t, 1, got.Status.Failing)
+	require.Nil(t, got.Status.LastFired)
+}
+
+func TestARestartKeepsWhatStatusRecorded(t *testing.T) {
+	fired := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	earlier := metav1.NewTime(fired.Add(-time.Hour))
+	ts := triggerService(nil, onSecret("rotate", "record"))
+	ts.Status = standardv1alpha1.TriggerServiceStatus{Triggers: []standardv1alpha1.TriggerStatus{{
+		Name: "rotate", LastFired: &fired, LastResult: "Failed", LastError: "no luck",
+		Observed: map[string]string{"version": "1.2.0"},
+		History: []standardv1alpha1.TriggerFiring{
+			{Time: fired, Result: "Failed", Error: "no luck"},
+			{Time: earlier, Result: "Succeeded"},
+		},
+	}}}
+	// A new reconciler is a new engine, as after the manager restarts.
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	st := got.Status.Triggers[0]
+	require.Equal(t, fired.Time, st.LastFired.Time)
+	require.Equal(t, "Failed", st.LastResult)
+	require.Equal(t, "no luck", st.LastError)
+	require.Equal(t, map[string]string{"version": "1.2.0"}, st.Observed)
+	require.Len(t, st.History, 2)
+	require.Equal(t, fired.Time, got.Status.LastFired.Time)
+	require.Equal(t, 1, got.Status.Failing, "its last action failed")
 }

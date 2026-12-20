@@ -70,7 +70,10 @@ func (r *Reconciler) reconcileInEngine(ctx context.Context, ts *standardv1alpha1
 			name = fmt.Sprintf("trigger-%d", i)
 		}
 		names = append(names, name)
-		t, err := r.engineTrigger(ctx, name, tm, cel)
+		if tm.Suspend {
+			continue
+		}
+		t, err := r.engineTrigger(ctx, ts, name, tm, cel)
 		if err == nil {
 			err = r.Engine.Validate(t)
 		}
@@ -89,16 +92,43 @@ func (r *Reconciler) reconcileInEngine(ctx context.Context, ts *standardv1alpha1
 	return ctrl.Result{}, r.writeStatus(ctx, ts, names, failed)
 }
 
-func (r *Reconciler) engineTrigger(ctx context.Context, name string, tm standardv1alpha1.TriggerMeta, cel bool) (engine.Trigger, error) {
-	src, err := engine.ParseSource(tm.Source.Type, tm.Source.Properties)
-	if err != nil {
-		return engine.Trigger{}, err
-	}
+func (r *Reconciler) engineTrigger(ctx context.Context, ts *standardv1alpha1.TriggerService, name string, tm standardv1alpha1.TriggerMeta, cel bool) (engine.Trigger, error) {
 	a, err := action.NewCUEAction(ctx, r.Client, tm.Action, cel)
 	if err != nil {
 		return engine.Trigger{}, err
 	}
-	return engine.Trigger{Name: name, Source: src, Filter: tm.Filter, Action: a}, nil
+	t, err := engine.FromMeta(name, tm, a)
+	if err != nil {
+		return engine.Trigger{}, err
+	}
+	t.Recorded = recorded(ts, name)
+	return t, nil
+}
+
+// recorded is what ts's status last recorded of a trigger, for the engine to
+// start from after the manager restarts.
+func recorded(ts *standardv1alpha1.TriggerService, name string) *engine.TriggerStatus {
+	for _, st := range ts.Status.Triggers {
+		if st.Name != name {
+			continue
+		}
+		r := &engine.TriggerStatus{Name: name, LastResult: engine.Result(st.LastResult), LastError: st.LastError}
+		if st.LastFired != nil {
+			t := st.LastFired.Time
+			r.LastFired = &t
+		}
+		if len(st.Observed) > 0 {
+			r.Observed = make(map[string]interface{}, len(st.Observed))
+			for k, v := range st.Observed {
+				r.Observed[k] = v
+			}
+		}
+		for _, f := range st.History {
+			r.History = append(r.History, engine.Firing{Time: f.Time.Time, Result: engine.Result(f.Result), Error: f.Error})
+		}
+		return r
+	}
+	return nil
 }
 
 // deleteWorkers removes a worker Deployment made for ts before it ran in the
@@ -127,22 +157,73 @@ func (r *Reconciler) writeStatus(ctx context.Context, ts *standardv1alpha1.Trigg
 		byName[st.Name] = st
 	}
 	status := standardv1alpha1.TriggerServiceStatus{}
-	for _, name := range names {
-		out := standardv1alpha1.TriggerStatus{Name: name, Error: failed[name]}
+	for i, name := range names {
+		out := standardv1alpha1.TriggerStatus{Name: name, Error: failed[name], Suspended: ts.Spec.Triggers[i].Suspend}
 		if st, ok := byName[name]; ok {
 			out.LastFired = metaTime(st.LastFired)
 			out.LastResult = string(st.LastResult)
 			out.LastError = st.LastError
 			out.NextFire = metaTime(st.NextFire)
 			out.Waiting = st.Waiting
+			out.Observed = observed(st.Observed)
+			for _, f := range st.History {
+				out.History = append(out.History, standardv1alpha1.TriggerFiring{Time: *metaTime(&f.Time), Result: string(f.Result), Error: f.Error})
+			}
+		} else if out.Suspended {
+			// A suspended trigger is not in the engine; it keeps what it recorded.
+			out = priorStatus(ts, name, out)
+		}
+		if out.Error != "" || out.LastResult == string(engine.ResultFailed) {
+			status.Failing++
+		}
+		if out.LastFired != nil && (status.LastFired == nil || status.LastFired.Before(out.LastFired)) {
+			status.LastFired = out.LastFired
 		}
 		status.Triggers = append(status.Triggers, out)
 	}
+	status.Summary = summary(ts.Spec.Triggers)
 	if equality.Semantic.DeepEqual(ts.Status, status) {
 		return nil
 	}
 	ts.Status = status
 	return r.Status().Update(ctx, ts)
+}
+
+// summary counts triggers, and those suspended.
+func summary(triggers []standardv1alpha1.TriggerMeta) string {
+	suspended := 0
+	for _, t := range triggers {
+		if t.Suspend {
+			suspended++
+		}
+	}
+	if suspended == 0 {
+		return fmt.Sprint(len(triggers))
+	}
+	return fmt.Sprintf("%d (%d suspended)", len(triggers), suspended)
+}
+
+// priorStatus is out with the firings ts's status recorded for name.
+func priorStatus(ts *standardv1alpha1.TriggerService, name string, out standardv1alpha1.TriggerStatus) standardv1alpha1.TriggerStatus {
+	for _, st := range ts.Status.Triggers {
+		if st.Name == name {
+			out.LastFired, out.LastResult, out.LastError = st.LastFired, st.LastResult, st.LastError
+			out.Observed, out.History = st.Observed, st.History
+		}
+	}
+	return out
+}
+
+// observed is what a poll source last found, as status shows it.
+func observed(data map[string]interface{}) map[string]string {
+	if len(data) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(data))
+	for k, v := range data {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
 }
 
 func metaTime(t *time.Time) *metav1.Time {

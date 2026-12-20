@@ -265,6 +265,10 @@ func engineTriggers(ctx context.Context, e *engine.Engine, cli crclient.Client, 
 		if name == "" {
 			name = fmt.Sprintf("trigger-%d", i)
 		}
+		if tm.Suspend {
+			logger.Infof("trigger %s is suspended", name)
+			continue
+		}
 		t, err := engineTrigger(ctx, cli, name, tm)
 		if err == nil {
 			err = e.Validate(t)
@@ -279,15 +283,11 @@ func engineTriggers(ctx context.Context, e *engine.Engine, cli crclient.Client, 
 }
 
 func engineTrigger(ctx context.Context, cli crclient.Client, name string, tm v1alpha1.TriggerMeta) (engine.Trigger, error) {
-	src, err := engine.ParseSource(tm.Source.Type, tm.Source.Properties)
-	if err != nil {
-		return engine.Trigger{}, err
-	}
 	a, err := action.NewCUEAction(ctx, cli, tm.Action, opt.CELExpressions)
 	if err != nil {
 		return engine.Trigger{}, err
 	}
-	return engine.Trigger{Name: name, Source: src, Filter: tm.Filter, Action: a}, nil
+	return engine.FromMeta(name, tm, a)
 }
 
 // runSources starts every Source. One that fails to start is logged, and the

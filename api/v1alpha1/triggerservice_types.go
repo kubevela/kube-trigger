@@ -43,6 +43,10 @@ const AnnotationCELExpressions = "trigger.oam.dev/cel-expressions"
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:resource:shortName={ts}
+// +kubebuilder:printcolumn:name="Triggers",type=string,JSONPath=`.status.summary`
+// +kubebuilder:printcolumn:name="Last Fired",type=date,JSONPath=`.status.lastFired`
+// +kubebuilder:printcolumn:name="Failing",type=integer,JSONPath=`.status.failing`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type TriggerService struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -57,6 +61,16 @@ type TriggerService struct {
 type TriggerServiceStatus struct {
 	// +optional
 	Triggers []TriggerStatus `json:"triggers,omitempty"`
+	// LastFired is when any of its triggers last fired.
+	// +optional
+	LastFired *metav1.Time `json:"lastFired,omitempty"`
+	// Failing counts the triggers that cannot start, or whose last action
+	// failed.
+	// +optional
+	Failing int `json:"failing"`
+	// Summary counts the triggers, and those suspended, such as "3 (1 suspended)".
+	// +optional
+	Summary string `json:"summary,omitempty"`
 }
 
 // TriggerStatus is one trigger's state.
@@ -77,6 +91,26 @@ type TriggerStatus struct {
 	// +optional
 	Waiting string `json:"waiting,omitempty"`
 	// Error is why the trigger could not be started.
+	// +optional
+	Error string `json:"error,omitempty"`
+	// Suspended is true while spec.triggers[].suspend is.
+	// +optional
+	Suspended bool `json:"suspended,omitempty"`
+	// Observed is what a poll source last found, such as a chart version.
+	// +optional
+	Observed map[string]string `json:"observed,omitempty"`
+	// History is the trigger's last five firings, newest first, those dropped
+	// included.
+	// +optional
+	History []TriggerFiring `json:"history,omitempty"`
+}
+
+// TriggerFiring is one event that passed a trigger's filter.
+type TriggerFiring struct {
+	// Time the event was handed to the action, or dropped.
+	Time metav1.Time `json:"time"`
+	// Result is Succeeded, Failed or Dropped.
+	Result string `json:"result"`
 	// +optional
 	Error string `json:"error,omitempty"`
 }
@@ -100,6 +134,22 @@ type TriggerMeta struct {
 	// +optional
 	Filter string     `json:"filter,omitempty"`
 	Action ActionMeta `json:"action"`
+	// Debounce fires once for a burst of changes to one object, after it has
+	// been quiet this long.
+	// +optional
+	Debounce *metav1.Duration `json:"debounce,omitempty"`
+	// Cooldown drops an event that comes less than this long after the
+	// trigger last fired.
+	// +optional
+	Cooldown *metav1.Duration `json:"cooldown,omitempty"`
+	// Concurrency is Forbid, to drop an event while the last action runs, or
+	// Allow. Unset runs them one after another.
+	// +optional
+	// +kubebuilder:validation:Enum=Allow;Forbid
+	Concurrency string `json:"concurrency,omitempty"`
+	// Suspend stops the trigger firing without removing it.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
 }
 
 // ActionMeta is what users type in their configurations, specifying what action
