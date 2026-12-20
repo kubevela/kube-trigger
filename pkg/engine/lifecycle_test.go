@@ -284,7 +284,8 @@ func TestAPollWithNoIntervalTakesTheDefault(t *testing.T) {
 	require.True(t, sameFound(map[string]interface{}{"a": 1}, map[string]interface{}{"a": "1"}), "status records values as strings")
 }
 
-// waitWatching waits until o's triggers are attached to their watches.
+// waitWatching waits until o's triggers are attached to their watches and
+// each watch's informer has finished its first list.
 func waitWatching(t *testing.T, f *fixture, o Owner) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -293,8 +294,21 @@ func waitWatching(t *testing.T, f *fixture, o Owner) {
 				return false
 			}
 		}
-		return len(f.engine.Watches()) > 0
+		return f.engine.pool.synced()
 	}, 2*time.Second, 10*time.Millisecond)
-	// Let the informer finish its first list before objects change.
-	time.Sleep(50 * time.Millisecond)
+}
+
+// synced reports whether the pool runs a watch and every watch has synced.
+func (p *watchPool) synced() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.watches) == 0 {
+		return false
+	}
+	for _, w := range p.watches {
+		if !w.informer.HasSynced() {
+			return false
+		}
+	}
+	return true
 }
