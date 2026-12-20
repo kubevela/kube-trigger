@@ -204,7 +204,13 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 		case spec.Source.Schedule != nil:
 			schedules = append(schedules, nt)
 		case spec.Source.Poll != nil:
-			nt.poll = newPollSub(nt, *spec.Source.Poll)
+			// A trigger the engine already ran under another source has a record
+			// of that source, not of this one.
+			var found map[string]interface{}
+			if t == nil {
+				found = nt.status.Observed
+			}
+			nt.poll = newPollSub(nt, *spec.Source.Poll, found)
 		}
 		next[spec.Name] = nt
 		add = append(add, nt)

@@ -20,6 +20,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -53,6 +54,9 @@ type pollSub struct {
 	baseline string
 	data     map[string]interface{}
 	waiting  string
+	// recorded is what the trigger's status last recorded, which the first
+	// poll is compared with in place of a baseline.
+	recorded map[string]interface{}
 }
 
 type pollPool struct {
@@ -68,12 +72,12 @@ func newPollPool(logger *logrus.Entry, deliver func(*pollSub, map[string]interfa
 	return &pollPool{logger: logger, deliver: deliver, polls: map[string]*sharedPoll{}}
 }
 
-func newPollSub(t *trigger, s PollSource) *pollSub {
+func newPollSub(t *trigger, s PollSource, recorded map[string]interface{}) *pollSub {
 	interval := s.Interval
 	if interval <= 0 {
 		interval = DefaultPollInterval
 	}
-	return &pollSub{t: t, key: s.Target.Key(), interval: interval, target: s.Target}
+	return &pollSub{t: t, key: s.Target.Key(), interval: interval, target: s.Target, recorded: recorded}
 }
 
 func (p *pollPool) start(ctx context.Context) {
@@ -181,8 +185,9 @@ func (p *pollPool) observe(sp *sharedPoll, res PollResult, err error) time.Durat
 	return wait
 }
 
-// apply gives s the poll's state: the first it sees is its baseline, and a
-// later one that differs fires with the data it replaces. Called with p.mu held.
+// apply gives s the poll's state: the first it sees is its baseline, unless it
+// differs from what the trigger's status recorded, and a later one that
+// differs fires with the data it replaces. Called with p.mu held.
 func (p *pollPool) apply(sp *sharedPoll, s *pollSub) (previous map[string]interface{}, fire bool) {
 	if sp.allows != nil {
 		if err := sp.allows(s.t.owner); err != nil {
@@ -194,7 +199,11 @@ func (p *pollPool) apply(sp *sharedPoll, s *pollSub) (previous map[string]interf
 	s.waiting = ""
 	s.t.setObserved(sp.data)
 	if !s.seeded {
-		s.seeded, s.baseline, s.data = true, sp.state, sp.data
+		recorded := s.recorded
+		s.seeded, s.baseline, s.data, s.recorded = true, sp.state, sp.data, nil
+		if recorded != nil && !sameFound(recorded, sp.data) {
+			return recorded, true
+		}
 		return nil, false
 	}
 	if s.baseline == sp.state {
@@ -203,6 +212,20 @@ func (p *pollPool) apply(sp *sharedPoll, s *pollSub) (previous map[string]interf
 	previous = s.data
 	s.baseline, s.data = sp.state, sp.data
 	return previous, true
+}
+
+// sameFound compares what two polls found as status records it, as strings.
+func sameFound(a, b map[string]interface{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		w, ok := b[k]
+		if !ok || fmt.Sprint(v) != fmt.Sprint(w) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *pollPool) waiting(s *pollSub) string {

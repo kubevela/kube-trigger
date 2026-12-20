@@ -601,3 +601,50 @@ func TestAFailedPollKeepsTheLastStateAndSaysWhy(t *testing.T) {
 func TestPollSourceNeedsATarget(t *testing.T) {
 	require.ErrorContains(t, Check(Trigger{Name: "x", Source: Source{Poll: &PollSource{Kind: "oci"}}, Action: &recorder{}}), "target")
 }
+
+func TestAPollFiresOnWhatChangedWhileNothingRan(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/redis", "1.1.0")
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	tr := pollTrigger("chart", target, r)
+	// Status recorded 1.0.0 before the restart; 1.1.0 came out meanwhile.
+	tr.Recorded = &TriggerStatus{Observed: map[string]interface{}{"version": "1.0.0"}}
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+
+	require.Eventually(t, func() bool { return r.count() == 1 }, 2*time.Second, 5*time.Millisecond)
+	ev := r.last().Context
+	require.Equal(t, "1.1.0", ev["data"].(map[string]interface{})["version"])
+	require.Equal(t, "1.0.0", ev["previous"].(map[string]interface{})["version"])
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, 1, r.count())
+}
+
+func TestAPollStaysQuietWhenNothingChangedWhileNothingRan(t *testing.T) {
+	f := newFixture(t, Options{})
+	target := newFakeTarget("repo/redis", "1.0.0")
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	tr := pollTrigger("chart", target, r)
+	// Status stores what was found as strings.
+	tr.Recorded = &TriggerStatus{Observed: map[string]interface{}{"version": "1.0.0"}}
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	require.Eventually(t, func() bool { return target.polls() >= 3 }, 2*time.Second, 5*time.Millisecond)
+	require.Zero(t, r.count())
+}
+
+func TestANewSourceDoesNotFireOnTheOldOnesRecord(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	r := &recorder{}
+	require.NoError(t, f.engine.Sync(o, []Trigger{pollTrigger("chart", newFakeTarget("repo/redis", "1.0.0"), r)}))
+	require.Eventually(t, func() bool { return len(f.engine.Status(o)[0].Observed) > 0 }, 2*time.Second, 5*time.Millisecond)
+
+	// The trigger now polls another chart; its record is the old chart's.
+	other := newFakeTarget("repo/postgres", "15.0.0")
+	tr := pollTrigger("chart", other, r)
+	tr.Recorded = &TriggerStatus{Observed: map[string]interface{}{"version": "1.0.0"}}
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	require.Eventually(t, func() bool { return other.polls() >= 3 }, 2*time.Second, 5*time.Millisecond)
+	require.Zero(t, r.count())
+}
