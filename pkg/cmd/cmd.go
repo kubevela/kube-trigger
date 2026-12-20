@@ -39,9 +39,12 @@ import (
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/action"
 	"github.com/kubevela/kube-trigger/pkg/config"
+	"github.com/kubevela/kube-trigger/pkg/engine"
 	"github.com/kubevela/kube-trigger/pkg/eventhandler"
 	"github.com/kubevela/kube-trigger/pkg/executor"
 	"github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher"
@@ -68,6 +71,7 @@ const (
 	FlagTimeout      = "timeout"
 
 	FlagRegistrySize = "registry-size"
+	FlagEngine       = "engine"
 
 	FlagLeaderElect                 = "leader-elect"
 	FlagLeaderElectionLeaseDuration = "leader-election-lease-duration"
@@ -147,6 +151,7 @@ func addFlags(opt *option, f *pflag.FlagSet) {
 	f.IntVar(&opt.RegistrySize, FlagRegistrySize, defaultRegistrySize, "Has no effect")
 	// The flag is unknown only if the line above is removed.
 	_ = f.MarkDeprecated(FlagRegistrySize, "it has no effect: the cache it sized no longer exists")
+	f.BoolVar(&opt.Engine, FlagEngine, true, "Run the triggers in the shared engine: one watch per cluster and kind, one poll per target, debounce and cooldown. Off, the per-source loop of earlier releases runs them")
 	f.BoolVar(&opt.ActionRetry, FlagActionRetry, defaultActionRetry, "Re-run an action if it fails, up to --max-retry times")
 	f.BoolVar(&opt.CELExpressions, FlagCELExpressions, true, "Render $( ) CEL expressions in action properties, where a literal $( is written $$(. A filter that is a single $( ) is CEL either way")
 	f.StringVar(&k8sresourcewatcher.MultiClusterConfigType, "multi-cluster-config-type", k8sresourcewatcher.TypeClusterGateway, "Multi-cluster config type, supported types: cluster-gateway, cluster-gateway-kubeconfig")
@@ -206,6 +211,10 @@ func run(ctx context.Context) error {
 
 	defer utilruntime.HandleCrash()
 
+	if opt.Engine {
+		return runEngine(ctx, cli, conf.Triggers)
+	}
+
 	// Create an executor for running Action jobs.
 	exe, err := executor.New(opt.getExecutorConfig())
 	if err != nil {
@@ -225,6 +234,60 @@ func run(ctx context.Context) error {
 	// Let the workers run Actions.
 	exe.RunJobs(ctx)
 	return nil
+}
+
+// configOwner is the engine owner of the triggers in the config file.
+var configOwner = engine.Owner{Kind: "Config", Name: "kube-trigger"}
+
+// runEngine runs triggers in an engine until ctx ends. A trigger that cannot
+// start is logged, and the rest run.
+func runEngine(ctx context.Context, cli crclient.Client, triggers []v1alpha1.TriggerMeta) error {
+	clusters, err := k8sresourcewatcher.NewMultiClustersGetter(k8sresourcewatcher.MultiClusterConfigType)
+	if err != nil {
+		return err
+	}
+	e, err := engine.New(opt.engineOptions(clusters.GetDynamicClientAndMapper))
+	if err != nil {
+		return errors.Wrap(err, "error when creating the engine")
+	}
+	if err := e.Sync(configOwner, engineTriggers(ctx, e, cli, triggers)); err != nil {
+		return err
+	}
+	return e.Start(ctx)
+}
+
+// engineTriggers are the triggers e can run, each named as the config names
+// it or by its place in the file.
+func engineTriggers(ctx context.Context, e *engine.Engine, cli crclient.Client, triggers []v1alpha1.TriggerMeta) []engine.Trigger {
+	var out []engine.Trigger
+	for i, tm := range triggers {
+		name := tm.Name
+		if name == "" {
+			name = fmt.Sprintf("trigger-%d", i)
+		}
+		t, err := engineTrigger(ctx, cli, name, tm)
+		if err == nil {
+			err = e.Validate(t)
+		}
+		if err != nil {
+			logger.Errorf("trigger %s cannot start: %v", name, err)
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func engineTrigger(ctx context.Context, cli crclient.Client, name string, tm v1alpha1.TriggerMeta) (engine.Trigger, error) {
+	src, err := engine.ParseSource(tm.Source.Type, tm.Source.Properties)
+	if err != nil {
+		return engine.Trigger{}, err
+	}
+	a, err := action.NewCUEAction(ctx, cli, tm.Action, opt.CELExpressions)
+	if err != nil {
+		return engine.Trigger{}, err
+	}
+	return engine.Trigger{Name: name, Source: src, Filter: tm.Filter, Action: a}, nil
 }
 
 // runSources starts every Source. One that fails to start is logged, and the

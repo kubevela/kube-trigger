@@ -93,11 +93,13 @@ func New(opts Options) (*Engine, error) {
 	}
 	opts.defaults()
 	exe, err := executor.New(executor.Config{
-		QueueSize:      opts.QueueSize,
-		Workers:        opts.Workers,
-		PerWorkerQPS:   opts.PerWorkerQPS,
-		Timeout:        opts.Timeout,
-		BaseRetryDelay: time.Second,
+		QueueSize:            opts.QueueSize,
+		Workers:              opts.Workers,
+		PerWorkerQPS:         opts.PerWorkerQPS,
+		Timeout:              opts.Timeout,
+		BaseRetryDelay:       opts.RetryDelay,
+		MaxJobRetries:        opts.MaxRetries,
+		RetryJobAfterFailure: opts.RetryFailed,
 	})
 	if err != nil {
 		return nil, err

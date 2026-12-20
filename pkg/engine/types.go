@@ -228,6 +228,11 @@ type Options struct {
 	QueueSize    int
 	PerWorkerQPS int
 	Timeout      time.Duration
+	// RetryFailed runs a failed action again, up to MaxRetries times, the
+	// first RetryDelay after it failed; off by default.
+	RetryFailed bool
+	MaxRetries  int
+	RetryDelay  time.Duration
 	// RetryInterval is how often a watch on a kind not yet installed is tried
 	// again; default 30s.
 	RetryInterval time.Duration
@@ -251,6 +256,12 @@ func (o *Options) defaults() {
 	}
 	if o.Timeout == 0 {
 		o.Timeout = 60 * time.Second
+	}
+	if o.RetryDelay == 0 {
+		o.RetryDelay = time.Second
+	}
+	if o.MaxRetries == 0 {
+		o.MaxRetries = 5
 	}
 	if o.RetryInterval == 0 {
 		o.RetryInterval = 30 * time.Second

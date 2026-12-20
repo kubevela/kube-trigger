@@ -24,6 +24,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/kubevela/kube-trigger/pkg/engine"
 	"github.com/kubevela/kube-trigger/pkg/executor"
 )
 
@@ -42,6 +43,8 @@ type option struct {
 	Timeout        int
 
 	RegistrySize int
+	// Engine runs the triggers in the shared engine.
+	Engine bool
 }
 
 const (
@@ -106,5 +109,20 @@ func (o *option) getExecutorConfig() executor.Config {
 		RetryJobAfterFailure: o.ActionRetry,
 		PerWorkerQPS:         o.PerWorkerQPS,
 		Timeout:              time.Second * time.Duration(o.Timeout),
+	}
+}
+
+// engineOptions are the engine's options for these flags, with clusters
+// reached through clients.
+func (o *option) engineOptions(clients engine.ClusterClients) engine.Options {
+	return engine.Options{
+		Clients:      clients,
+		Workers:      o.Workers,
+		QueueSize:    o.QueueSize,
+		PerWorkerQPS: o.PerWorkerQPS,
+		Timeout:      time.Second * time.Duration(o.Timeout),
+		RetryFailed:  o.ActionRetry,
+		MaxRetries:   o.MaxRetry,
+		RetryDelay:   time.Second * time.Duration(o.RetryDelay),
 	}
 }

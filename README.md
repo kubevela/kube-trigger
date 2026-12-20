@@ -598,6 +598,17 @@ Every setting is a command-line flag. Each can also be given as an environment v
 with `-` as `_`. A flag on the command line wins over the environment, which wins over the default. For a worker in a
 cluster, set the TriggerService field shown, which is read when the worker is created.
 
+### Engine
+
+Run the triggers in the shared engine: one watch per cluster and kind across every trigger, one poll per target,
+debounce and cooldown. Off, each source runs in the loop of earlier releases, which has none of these.
+
+Default: `true`
+
+| CLI        | ENV      | TriggerService            |
+|------------|----------|---------------------------|
+| `--engine` | `ENGINE` | Cannot be set for a worker |
+
 ### Log Level
 
 Frequently-used values: `debug`, `info`, `error`
