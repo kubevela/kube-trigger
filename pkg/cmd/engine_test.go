@@ -64,6 +64,7 @@ func TestTheConfigFileRunsInTheEngine(t *testing.T) {
 		withAction(trigger("cronjob", `{"schedule":"@every 2h"}`), "record"),
 		withAction(trigger("cronjob", `{"schedule":"@every 3h"}`), "no-such-action"),
 		withAction(trigger("no-such-source", `{}`), "record"),
+		suspended(withAction(trigger("cronjob", `{"schedule":"@every 4h"}`), "record")),
 	})
 	names := make([]string, 0, len(got))
 	for _, tr := range got {
@@ -90,4 +91,9 @@ func TestEngineOptionsKeepTheFlags(t *testing.T) {
 func TestAZeroRetryDelayIsRefused(t *testing.T) {
 	o := &option{LogLevel: "info", Config: "c.cue", Workers: 1, QueueSize: 1, PerWorkerQPS: 1, Timeout: 1, RetryDelay: 0}
 	require.ErrorContains(t, o.validate(), FlagRetryDelay)
+}
+
+func suspended(tm v1alpha1.TriggerMeta) v1alpha1.TriggerMeta {
+	tm.Suspend = true
+	return tm
 }

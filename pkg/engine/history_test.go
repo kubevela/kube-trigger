@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +30,8 @@ import (
 )
 
 func TestHistoryKeepsTheLastFiringsNewestFirst(t *testing.T) {
-	f := newFixture(t, Options{})
+	var recorded atomic.Int32
+	f := newFixture(t, Options{OnFiring: func(Owner, string, Firing) { recorded.Add(1) }})
 	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
 	n := 0
 	fail := ActionFunc(func(context.Context, Event) error {
@@ -42,10 +44,9 @@ func TestHistoryKeepsTheLastFiringsNewestFirst(t *testing.T) {
 	require.NoError(t, f.engine.Sync(o, []Trigger{ownerTrigger("on-phase", nil, fail)}))
 	for i := 0; i < HistoryLength+2; i++ {
 		f.engine.Emit(o, "application", "running", nil)
-		want := i + 1
-		require.Eventually(t, func() bool {
-			return len(f.engine.Status(o)[0].History) == min(want, HistoryLength)
-		}, wait, tick)
+		// History stops growing at HistoryLength, so wait on each firing recorded.
+		want := int32(i + 1)
+		require.Eventually(t, func() bool { return recorded.Load() == want }, wait, tick)
 	}
 	h := f.engine.Status(o)[0].History
 	require.Len(t, h, HistoryLength)

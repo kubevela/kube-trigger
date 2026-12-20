@@ -59,3 +59,15 @@ func TestAScheduleWithItsOwnTimeZoneKeepsIt(t *testing.T) {
 	require.Equal(t, "TZ=Asia/Tokyo 0 2 * * *", scheduleSpec(s))
 	require.NoError(t, Check(Trigger{Name: "x", Source: Source{Schedule: &s}, Action: &recorder{}}))
 }
+
+func TestParseSourceRefusesBadProperties(t *testing.T) {
+	for _, typ := range []string{SourceTypeResourceWatcher, SourceTypeCron} {
+		_, err := ParseSource(typ, &runtime.RawExtension{Raw: []byte(`{"kind": 1, "schedule": 1}`)})
+		require.ErrorContains(t, err, "properties of "+typ)
+	}
+	_, err := ParseSource("webhook", nil)
+	require.Error(t, err)
+	got, err := ParseSource(SourceTypeCron, nil)
+	require.NoError(t, err, "no properties read as none")
+	require.Empty(t, got.Schedule.Schedule)
+}

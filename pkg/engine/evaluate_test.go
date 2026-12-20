@@ -186,3 +186,61 @@ func TestEvaluateAPollComparesStates(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, same.Fires, "the state held though the data changed")
 }
+
+func TestEvaluateEveryResourceBranch(t *testing.T) {
+	tr := secretTrigger("on-secret", "shop", &recorder{})
+	other := object(configMapGVK, "shop", "cfg", time.Now(), nil).Object
+	elsewhere := object(secretGVK, "elsewhere", "creds", time.Now(), nil).Object
+	undated := object(secretGVK, "shop", "creds", time.Time{}, nil).Object
+	remote := secretTrigger("on-prod", "shop", &recorder{})
+	remote.Source.Resource.Clusters = []string{"prod"}
+	cases := map[string]struct {
+		tr      Trigger
+		in      ResourceInput
+		err     string
+		skipped bool
+		fires   bool
+	}{
+		"a create with no object":         {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeCreate}, err: "a create needs"},
+		"an update with one object":       {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeUpdate, New: secretObject("a", nil)}, err: "an update needs"},
+		"a delete with no object":         {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeDelete}, err: "a delete needs"},
+		"an unknown event":                {tr: tr, in: ResourceInput{Type: "patch", New: secretObject("a", nil)}, err: "not create, update or delete"},
+		"a delete of the old object":      {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeDelete, Old: secretObject("a", nil)}, fires: true},
+		"another kind":                    {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeCreate, New: other}, skipped: true},
+		"another namespace":               {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeCreate, New: elsewhere}, skipped: true},
+		"a cluster the source skips":      {tr: remote, in: ResourceInput{Type: rwtypes.EventTypeCreate, New: secretObject("a", nil)}, skipped: true},
+		"the cluster the source names":    {tr: remote, in: ResourceInput{Type: rwtypes.EventTypeCreate, New: secretObject("a", nil), Cluster: "prod"}, fires: true},
+		"an object with no creation time": {tr: tr, in: ResourceInput{Type: rwtypes.EventTypeCreate, New: undated}, fires: true},
+	}
+	for name, c := range cases {
+		in := c.in
+		res, err := Evaluate(context.Background(), c.tr, Input{Resource: &in})
+		if c.err != "" {
+			require.ErrorContains(t, err, c.err, name)
+			continue
+		}
+		require.NoError(t, err, name)
+		require.Equal(t, c.skipped, res.Skipped != "", name)
+		require.Equal(t, c.fires, res.Fires, name)
+	}
+}
+
+func TestEvaluateNeedsTheEventItsSourceMakes(t *testing.T) {
+	poll := pollTrigger("p", newFakeTarget("repo", "1"), &recorder{})
+	owner := ownerTrigger("o", nil, &recorder{})
+	schedule := Trigger{Name: "s", Action: &recorder{}, Source: Source{Schedule: &ScheduleSource{Schedule: "@hourly"}}}
+	_, err := Evaluate(context.Background(), poll, Input{Schedule: true})
+	require.ErrorContains(t, err, "give a poll")
+	_, err = Evaluate(context.Background(), owner, Input{Schedule: true})
+	require.ErrorContains(t, err, "give an owner event")
+	_, err = Evaluate(context.Background(), schedule, Input{Owner: &OwnerInput{Event: "running"}})
+	require.ErrorContains(t, err, "give the schedule")
+
+	first, err := Evaluate(context.Background(), poll, Input{Poll: &PollInput{Current: map[string]interface{}{"v": "1"}}})
+	require.NoError(t, err)
+	require.False(t, first.Fires, "the first poll is the baseline")
+
+	owner.Filter = `$(context.data.spec.replicas > 1)`
+	_, err = Evaluate(context.Background(), owner, Input{Owner: &OwnerInput{Event: "running", Data: map[string]interface{}{}}})
+	require.ErrorContains(t, err, "filter")
+}

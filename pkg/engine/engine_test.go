@@ -42,6 +42,8 @@ var (
 	secretGVK    = schema.GroupVersionKind{Version: "v1", Kind: "Secret"}
 	configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	configMapGVK = schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+	namespaceGVR = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
+	namespaceGVK = schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}
 )
 
 type fixture struct {
@@ -56,10 +58,12 @@ func newFixture(t *testing.T, opts Options, objs ...runtime.Object) *fixture {
 	cli := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		secretResource: "SecretList",
 		configMapGVR:   "ConfigMapList",
+		namespaceGVR:   "NamespaceList",
 	}, objs...)
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(secretGVK, meta.RESTScopeNamespace)
 	mapper.Add(configMapGVK, meta.RESTScopeNamespace)
+	mapper.Add(namespaceGVK, meta.RESTScopeRoot)
 	opts.Clients = func(context.Context, string) (dynamic.Interface, meta.RESTMapper, error) { return cli, mapper, nil }
 	if opts.RetryInterval == 0 {
 		opts.RetryInterval = 50 * time.Millisecond
@@ -86,22 +90,29 @@ func object(gvk schema.GroupVersionKind, ns, name string, created time.Time, fie
 
 func (f *fixture) create(u *unstructured.Unstructured) {
 	f.t.Helper()
-	gvr := secretResource
-	if u.GetKind() == "ConfigMap" {
-		gvr = configMapGVR
-	}
-	_, err := f.cli.Resource(gvr).Namespace(u.GetNamespace()).Create(f.ctx, u, metav1.CreateOptions{})
+	_, err := f.cli.Resource(gvrOf(u)).Namespace(u.GetNamespace()).Create(f.ctx, u, metav1.CreateOptions{})
 	require.NoError(f.t, err)
 }
 
 func (f *fixture) update(u *unstructured.Unstructured) {
 	f.t.Helper()
-	gvr := secretResource
-	if u.GetKind() == "ConfigMap" {
-		gvr = configMapGVR
-	}
-	_, err := f.cli.Resource(gvr).Namespace(u.GetNamespace()).Update(f.ctx, u, metav1.UpdateOptions{})
+	_, err := f.cli.Resource(gvrOf(u)).Namespace(u.GetNamespace()).Update(f.ctx, u, metav1.UpdateOptions{})
 	require.NoError(f.t, err)
+}
+
+func (f *fixture) delete(u *unstructured.Unstructured) {
+	f.t.Helper()
+	require.NoError(f.t, f.cli.Resource(gvrOf(u)).Namespace(u.GetNamespace()).Delete(f.ctx, u.GetName(), metav1.DeleteOptions{}))
+}
+
+func gvrOf(u *unstructured.Unstructured) schema.GroupVersionResource {
+	switch u.GetKind() {
+	case "ConfigMap":
+		return configMapGVR
+	case "Namespace":
+		return namespaceGVR
+	}
+	return secretResource
 }
 
 // recorder is an action that keeps what it was given.

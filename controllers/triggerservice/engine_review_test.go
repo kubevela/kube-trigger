@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/engine"
 )
 
 func TestADuplicateNameIsReportedAndTheOthersRun(t *testing.T) {
@@ -120,4 +121,55 @@ func TestNotifyCoalescesAndKeepsEveryOwner(t *testing.T) {
 			t.Fatalf("got %v, want a, b and c", seen)
 		}
 	}
+}
+
+func TestNotifyIgnoresOtherOwnersAndAnIdleController(t *testing.T) {
+	idle := &Reconciler{}
+	idle.Notify(ownerOf(types.NamespacedName{Namespace: "team-a", Name: "x"}, ""))
+
+	r := &Reconciler{statusEvents: make(chan event.GenericEvent, 1), notices: newNotices()}
+	r.Notify(engine.Owner{Kind: "Application", Namespace: "team-a", Name: "x"})
+	require.Empty(t, r.notices.pending)
+}
+
+func TestForwardStatusStopsWithItsContext(t *testing.T) {
+	r := &Reconciler{statusEvents: make(chan event.GenericEvent), notices: newNotices()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.forwardStatus(ctx); close(done) }()
+	// Nothing reads statusEvents, so the forward blocks until ctx ends.
+	r.Notify(ownerOf(types.NamespacedName{Namespace: "team-a", Name: "x"}, ""))
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("forwardStatus did not stop")
+	}
+}
+
+func TestAnUnchangedStatusIsNotWritten(t *testing.T) {
+	ts := triggerService(nil, onSecret("", "record"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	rv := got.ResourceVersion
+
+	require.NoError(t, reconcile(t, r, ts))
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.Equal(t, rv, got.ResourceVersion)
+}
+
+func TestASourceThatCannotBeReadIsReported(t *testing.T) {
+	bad := onSecret("bad", "record")
+	bad.Source.Type = "webhook"
+	ts := triggerService(nil, bad, onSecret("good", "record"))
+	r := newEngineReconciler(t, ts)
+	require.NoError(t, reconcile(t, r, ts))
+	got := &standardv1alpha1.TriggerService{}
+	require.NoError(t, r.Get(context.Background(), client.ObjectKeyFromObject(ts), got))
+	require.Contains(t, got.Status.Triggers[0].Error, "webhook")
+	require.Empty(t, got.Status.Triggers[1].Error)
+	require.Equal(t, 1, got.Status.Failing)
 }
