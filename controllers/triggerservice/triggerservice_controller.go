@@ -134,7 +134,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	deploymentList := &appsv1.DeploymentList{}
-	if err := r.List(ctx, deploymentList, client.MatchingLabels(map[string]string{
+	if err := r.List(ctx, deploymentList, client.InNamespace(ts.Namespace), client.MatchingLabels(map[string]string{
 		triggerNameLabel: ts.Name,
 	})); err != nil {
 		return ctrl.Result{}, err
