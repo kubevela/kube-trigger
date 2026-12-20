@@ -22,7 +22,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"sync"
 	"time"
 
@@ -316,13 +315,7 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 func (e *Engine) Polls() map[string]int { return e.polls.stats() }
 
 func (e *Engine) fromPoll(s *pollSub, previous, data map[string]interface{}) {
-	e.queue.Add(&firing{t: s.t, ctx: map[string]interface{}{
-		"sourceType": s.t.spec.Source.Poll.Kind,
-		"event":      PollEvent{Type: "changed", Key: s.key},
-		"data":       data,
-		"previous":   previous,
-		"timestamp":  time.Now().Format(time.RFC3339),
-	}})
+	e.queue.Add(&firing{t: s.t, ctx: pollContext(s.t.spec.Source.Poll.Kind, s.key, previous, data)})
 	e.changed(s.t.owner)
 }
 
@@ -348,15 +341,7 @@ func (e *Engine) stop(t *trigger) {
 }
 
 func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Object, changed map[string]interface{}) {
-	c := map[string]interface{}{
-		"sourceType": SourceTypeResourceWatcher,
-		"event":      rwtypes.Event{Type: typ, Cluster: s.cluster},
-		"data":       obj,
-		"timestamp":  time.Now().Format(time.RFC3339),
-	}
-	if changed != nil {
-		c["changed"] = changed
-	}
+	c := watchContext(typ, s.cluster, obj, changed)
 	t := s.t
 	t.mu.Lock()
 	window := t.spec.Debounce
@@ -388,19 +373,13 @@ func (e *Engine) Emit(o Owner, kind, event string, data interface{}) {
 		if src == nil || src.Kind != kind {
 			continue
 		}
-		if len(src.Events) == 0 || slices.Contains(src.Events, event) {
+		if src.fires(event) {
 			fire = append(fire, t)
 		}
 	}
 	e.mu.Unlock()
-	now := time.Now().Format(time.RFC3339)
 	for _, t := range fire {
-		e.queue.Add(&firing{t: t, ctx: map[string]interface{}{
-			"sourceType": kind,
-			"event":      OwnerEvent{Type: event},
-			"data":       data,
-			"timestamp":  now,
-		}})
+		e.queue.Add(&firing{t: t, ctx: ownerContext(kind, event, data)})
 	}
 }
 
@@ -415,12 +394,7 @@ func (e *Engine) fromSchedule(t *trigger) func() {
 	return func() {
 		s := t.spec.Source.Schedule
 		ev := CronEvent{Schedule: s.Schedule, TimeZone: s.TimeZone, TimeFired: metav1.Now()}
-		e.queue.Add(&firing{t: t, ctx: map[string]interface{}{
-			"sourceType": SourceTypeCron,
-			"event":      ev,
-			"data":       ev,
-			"timestamp":  ev.TimeFired.Format(time.RFC3339),
-		}})
+		e.queue.Add(&firing{t: t, ctx: cronContext(ev)})
 	}
 }
 
