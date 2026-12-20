@@ -21,6 +21,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,4 +81,27 @@ func TestStatusHistoryIsACopy(t *testing.T) {
 	h := f.engine.Status(o)[0].History
 	h[0].Result = "changed"
 	require.Equal(t, ResultSucceeded, f.engine.Status(o)[0].History[0].Result)
+}
+
+func TestOnFiringReportsEachFiringOnce(t *testing.T) {
+	var mu sync.Mutex
+	var got []Firing
+	f := newFixture(t, Options{OnFiring: func(_ Owner, name string, fr Firing) {
+		mu.Lock()
+		defer mu.Unlock()
+		if name == "on-phase" {
+			got = append(got, fr)
+		}
+	}})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	tr := ownerTrigger("on-phase", nil, ActionFunc(func(context.Context, Event) error { return nil }))
+	tr.Cooldown = time.Hour
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	f.engine.Emit(o, "application", "running", nil)
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 }, wait, tick)
+	f.engine.Emit(o, "application", "running", nil)
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 2 }, wait, tick)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []Result{ResultSucceeded, ResultDropped}, []Result{got[0].Result, got[1].Result})
 }

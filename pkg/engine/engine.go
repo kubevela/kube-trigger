@@ -73,6 +73,8 @@ type trigger struct {
 	subs  []*subscription
 	poll  *pollSub
 	entry cron.EntryID
+	// onFiring is the engine's Options.OnFiring.
+	onFiring func(Owner, string, Firing)
 }
 
 func (t *trigger) setObserved(data map[string]interface{}) {
@@ -177,7 +179,7 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 		if t != nil {
 			drop = append(drop, t)
 		}
-		nt := &trigger{owner: o, name: spec.Name, spec: spec, filter: compiled[spec.Name],
+		nt := &trigger{owner: o, name: spec.Name, spec: spec, filter: compiled[spec.Name], onFiring: e.opts.OnFiring,
 			status: TriggerStatus{Name: spec.Name}, debounce: map[string]*time.Timer{}}
 		switch {
 		case spec.Source.Resource != nil:
@@ -464,8 +466,12 @@ func (e *Engine) finish(t *trigger, fired time.Time, r Result, err error) {
 	e.changed(t.owner)
 }
 
-// record puts f first in t's history, keeping HistoryLength. Called with t.mu held.
+// record puts f first in t's history, keeping HistoryLength, and reports it
+// to OnFiring. Called with t.mu held.
 func (t *trigger) record(f Firing) {
+	if t.onFiring != nil {
+		t.onFiring(t.owner, t.name, f)
+	}
 	h := append([]Firing{f}, t.status.History...)
 	if len(h) > HistoryLength {
 		h = h[:HistoryLength]

@@ -253,6 +253,10 @@ type Options struct {
 	// OnChange is called after a trigger's status changes, so a controller can
 	// write it back. It must not block.
 	OnChange func(Owner)
+	// OnFiring is called once for each firing History records, with the
+	// trigger's name, so a controller can report it as an event. It must not
+	// block.
+	OnFiring func(o Owner, trigger string, f Firing)
 }
 
 func (o *Options) defaults() {
