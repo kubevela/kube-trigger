@@ -65,6 +65,10 @@ type Trigger struct {
 	// the trigger last fired. Zero has none.
 	Cooldown    time.Duration
 	Concurrency Concurrency
+	// Recorded is the trigger's status as its owner last wrote it, which the
+	// engine starts from when it makes the trigger, so a restart keeps its
+	// last firings and cooldown. It is not read again while the trigger runs.
+	Recorded *TriggerStatus
 }
 
 // Source says what fires a trigger: a resource watch, a schedule, or events

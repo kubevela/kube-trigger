@@ -21,6 +21,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -75,6 +76,22 @@ type trigger struct {
 	entry cron.EntryID
 	// onFiring is the engine's Options.OnFiring.
 	onFiring func(Owner, string, Firing)
+}
+
+// recorded is the status a new trigger starts from: what its owner last
+// wrote of its firings and what it found, but not its next run or what it
+// waits on, which the engine works out again.
+func recorded(spec Trigger) TriggerStatus {
+	st := TriggerStatus{Name: spec.Name}
+	if r := spec.Recorded; r != nil {
+		st.LastFired, st.LastResult, st.LastError = r.LastFired, r.LastResult, r.LastError
+		st.Observed = maps.Clone(r.Observed)
+		st.History = slices.Clone(r.History)
+		if len(st.History) > HistoryLength {
+			st.History = st.History[:HistoryLength]
+		}
+	}
+	return st
 }
 
 func (t *trigger) setObserved(data map[string]interface{}) {
@@ -180,7 +197,7 @@ func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 			drop = append(drop, t)
 		}
 		nt := &trigger{owner: o, name: spec.Name, spec: spec, filter: compiled[spec.Name], onFiring: e.opts.OnFiring,
-			status: TriggerStatus{Name: spec.Name}, debounce: map[string]*time.Timer{}}
+			status: recorded(spec), debounce: map[string]*time.Timer{}}
 		switch {
 		case spec.Source.Resource != nil:
 			nt.subs = newSubscriptions(nt, *spec.Source.Resource, now)

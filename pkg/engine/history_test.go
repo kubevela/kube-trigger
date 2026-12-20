@@ -105,3 +105,49 @@ func TestOnFiringReportsEachFiringOnce(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, []Result{ResultSucceeded, ResultDropped}, []Result{got[0].Result, got[1].Result})
 }
+
+func TestATriggerStartsFromWhatItsOwnerRecorded(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	fired := time.Now().Add(-time.Minute).Truncate(time.Second)
+	tr := ownerTrigger("on-phase", nil, ActionFunc(func(context.Context, Event) error { return nil }))
+	tr.Cooldown = time.Hour
+	tr.Recorded = &TriggerStatus{
+		LastFired: &fired, LastResult: ResultFailed, LastError: "no luck",
+		Observed: map[string]interface{}{"tag": "1.4.0"},
+		History:  []Firing{{Time: fired, Result: ResultFailed, Error: "no luck"}},
+		NextFire: &fired, Waiting: "stale",
+	}
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+
+	st := f.engine.Status(o)[0]
+	require.Equal(t, "on-phase", st.Name)
+	require.Equal(t, fired, *st.LastFired)
+	require.Equal(t, ResultFailed, st.LastResult)
+	require.Equal(t, "no luck", st.LastError)
+	require.Equal(t, map[string]interface{}{"tag": "1.4.0"}, st.Observed)
+	require.Len(t, st.History, 1)
+	require.Nil(t, st.NextFire, "the engine works out the next run itself")
+	require.Empty(t, st.Waiting, "the engine works out what it waits on itself")
+
+	// The cooldown runs from the recorded firing, not from the restart.
+	f.engine.Emit(o, "application", "running", nil)
+	require.Eventually(t, func() bool { return len(f.engine.Status(o)[0].History) == 2 }, wait, tick)
+	require.Equal(t, ResultDropped, f.engine.Status(o)[0].History[0].Result)
+}
+
+func TestARecordIsReadOnlyWhenTheTriggerIsMade(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	tr := ownerTrigger("on-phase", nil, ActionFunc(func(context.Context, Event) error { return nil }))
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	f.engine.Emit(o, "application", "running", nil)
+	require.Eventually(t, func() bool { return len(f.engine.Status(o)[0].History) == 1 }, wait, tick)
+
+	// A status written before that firing must not wind the trigger back.
+	tr.Recorded = &TriggerStatus{LastResult: ResultFailed}
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	st := f.engine.Status(o)[0]
+	require.Equal(t, ResultSucceeded, st.LastResult)
+	require.Len(t, st.History, 1)
+}
