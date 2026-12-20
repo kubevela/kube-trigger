@@ -21,7 +21,9 @@ package main
 import (
 	"context"
 	"flag"
+	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
@@ -34,6 +36,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -145,18 +148,14 @@ func main() {
 	}
 }
 
-// managerOptions are the manager's options for the given flag values.
 // newEngine makes the trigger engine and adds it to mgr. Its clients reach
 // other clusters through cluster-gateway, by the cluster named in the context.
 func newEngine(mgr ctrl.Manager, opts engine.Options) (*engine.Engine, error) {
-	cfg := rest.CopyConfig(mgr.GetConfig())
-	cfg.Wrap(multicluster.NewTransportWrapper())
-	cli, err := dynamic.NewForConfig(cfg)
+	clients, err := gatewayClients(mgr.GetConfig(), mgr.GetRESTMapper())
 	if err != nil {
 		return nil, err
 	}
-	mapper := mgr.GetRESTMapper()
-	opts.Clients = func(context.Context, string) (dynamic.Interface, meta.RESTMapper, error) { return cli, mapper, nil }
+	opts.Clients = clients
 	e, err := engine.New(opts)
 	if err != nil {
 		return nil, err
@@ -183,4 +182,52 @@ func managerOptions(metricsAddr string, probeAddr string, enableLeaderElection b
 		// after the manager stops then its usage might be unsafe.
 		// LeaderElectionReleaseOnCancel: true,
 	}
+}
+
+// gatewayClients reaches every cluster through cluster-gateway. A cluster
+// other than the local one gets a REST mapper of its own, discovered from that
+// cluster, since a kind installed there may not be installed here.
+func gatewayClients(cfg *rest.Config, local meta.RESTMapper) (engine.ClusterClients, error) {
+	base := rest.CopyConfig(cfg)
+	base.Wrap(multicluster.NewTransportWrapper())
+	cli, err := dynamic.NewForConfig(base)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	mappers := map[string]meta.RESTMapper{}
+	return func(_ context.Context, cluster string) (dynamic.Interface, meta.RESTMapper, error) {
+		if cluster == "" || multicluster.IsLocal(cluster) {
+			return cli, local, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if m, ok := mappers[cluster]; ok {
+			return cli, m, nil
+		}
+		// Discovery sends no context, so this config names the cluster itself.
+		c := rest.CopyConfig(cfg)
+		c.Wrap(multicluster.NewTransportWrapper())
+		c.Wrap(func(rt http.RoundTripper) http.RoundTripper { return inCluster{cluster: cluster, next: rt} })
+		hc, err := rest.HTTPClientFor(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		m, err := apiutil.NewDynamicRESTMapper(c, hc)
+		if err != nil {
+			return nil, nil, err
+		}
+		mappers[cluster] = m
+		return cli, m, nil
+	}, nil
+}
+
+// inCluster sends every request to one cluster.
+type inCluster struct {
+	cluster string
+	next    http.RoundTripper
+}
+
+func (t inCluster) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.next.RoundTrip(req.WithContext(multicluster.WithCluster(req.Context(), t.cluster)))
 }

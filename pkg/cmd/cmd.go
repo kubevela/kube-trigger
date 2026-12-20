@@ -72,6 +72,7 @@ const (
 
 	FlagRegistrySize = "registry-size"
 	FlagEngine       = "engine"
+	FlagKeepSecrets  = "keep-secret-data"
 
 	FlagLeaderElect                 = "leader-elect"
 	FlagLeaderElectionLeaseDuration = "leader-election-lease-duration"
@@ -152,6 +153,7 @@ func addFlags(opt *option, f *pflag.FlagSet) {
 	// The flag is unknown only if the line above is removed.
 	_ = f.MarkDeprecated(FlagRegistrySize, "it has no effect: the cache it sized no longer exists")
 	f.BoolVar(&opt.Engine, FlagEngine, true, "Run the triggers in the shared engine: one watch per cluster and kind, one poll per target, debounce and cooldown. Off, the per-source loop of earlier releases runs them")
+	f.BoolVar(&opt.KeepSecretData, FlagKeepSecrets, false, "With --engine, keep Secret values in the watch cache. Off, each value is held as its hash, so a filter sees that it changed but not what it is")
 	f.BoolVar(&opt.ActionRetry, FlagActionRetry, defaultActionRetry, "Re-run an action if it fails, up to --max-retry times")
 	f.BoolVar(&opt.CELExpressions, FlagCELExpressions, true, "Render $( ) CEL expressions in action properties, where a literal $( is written $$(. A filter that is a single $( ) is CEL either way")
 	f.StringVar(&k8sresourcewatcher.MultiClusterConfigType, "multi-cluster-config-type", k8sresourcewatcher.TypeClusterGateway, "Multi-cluster config type, supported types: cluster-gateway, cluster-gateway-kubeconfig")

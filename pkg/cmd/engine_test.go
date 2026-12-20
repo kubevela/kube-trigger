@@ -74,8 +74,10 @@ func TestTheConfigFileRunsInTheEngine(t *testing.T) {
 }
 
 func TestEngineOptionsKeepTheFlags(t *testing.T) {
-	o := &option{Workers: 3, QueueSize: 7, PerWorkerQPS: 2, Timeout: 9, ActionRetry: true, MaxRetry: 4, RetryDelay: 5}
+	o := &option{Workers: 3, QueueSize: 7, PerWorkerQPS: 2, Timeout: 9, ActionRetry: true, MaxRetry: 4, RetryDelay: 5,
+		KeepSecretData: true}
 	got := o.engineOptions(noClients)
+	require.True(t, got.KeepSecretData)
 	require.Equal(t, 3, got.Workers)
 	require.Equal(t, 7, got.QueueSize)
 	require.Equal(t, 2, got.PerWorkerQPS)
@@ -83,4 +85,9 @@ func TestEngineOptionsKeepTheFlags(t *testing.T) {
 	require.True(t, got.RetryFailed)
 	require.Equal(t, 4, got.MaxRetries)
 	require.Equal(t, 5*time.Second, got.RetryDelay)
+}
+
+func TestAZeroRetryDelayIsRefused(t *testing.T) {
+	o := &option{LogLevel: "info", Config: "c.cue", Workers: 1, QueueSize: 1, PerWorkerQPS: 1, Timeout: 1, RetryDelay: 0}
+	require.ErrorContains(t, o.validate(), FlagRetryDelay)
 }

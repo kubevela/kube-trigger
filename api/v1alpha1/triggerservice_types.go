@@ -137,10 +137,12 @@ type TriggerMeta struct {
 	// Debounce fires once for a burst of changes to one object, after it has
 	// been quiet this long.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="cannot be negative"
 	Debounce *metav1.Duration `json:"debounce,omitempty"`
 	// Cooldown drops an event that comes less than this long after the
 	// trigger last fired.
 	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="cannot be negative"
 	Cooldown *metav1.Duration `json:"cooldown,omitempty"`
 	// Concurrency is Forbid, to drop an event while the last action runs, or
 	// Allow. Unset runs them one after another.

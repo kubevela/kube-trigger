@@ -88,11 +88,17 @@ spec:
                         Cooldown drops an event that comes less than this long after the
                         trigger last fired.
                       type: string
+                      x-kubernetes-validations:
+                      - message: cannot be negative
+                        rule: duration(self) >= duration('0s')
                     debounce:
                       description: |-
                         Debounce fires once for a burst of changes to one object, after it has
                         been quiet this long.
                       type: string
+                      x-kubernetes-validations:
+                      - message: cannot be negative
+                        rule: duration(self) >= duration('0s')
                     filter:
                       type: string
                     name:

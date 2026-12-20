@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -69,6 +70,7 @@ type Reconciler struct {
 	Engine *engine.Engine
 
 	statusEvents chan event.GenericEvent
+	notices      *notices
 }
 
 // celExpressionsFor reports whether ts's worker renders $( ) expressions: on
@@ -127,6 +129,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.reconcileInEngine(ctx, ts)
 	}
 	r.removeFromEngine(req.NamespacedName)
+	if len(ts.Status.Triggers) > 0 || ts.Status.Summary != "" {
+		// What the engine recorded says nothing of a worker's triggers.
+		ts.Status = standardv1alpha1.TriggerServiceStatus{}
+		if err := r.Status().Update(ctx, ts); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	if err := r.handleTriggerConfig(ctx, ts); err != nil {
 		logger.Error(err, "failed to handle trigger config")
@@ -298,7 +307,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})))
 	if r.Engine != nil {
 		r.statusEvents = make(chan event.GenericEvent, 1024)
+		r.notices = newNotices()
 		b = b.WatchesRawSource(source.Channel(r.statusEvents, &handler.EnqueueRequestForObject{}))
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			r.forwardStatus(ctx)
+			return nil
+		})); err != nil {
+			return err
+		}
 	}
 	return b.Complete(r)
 }

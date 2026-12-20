@@ -21,6 +21,7 @@ package triggerservice
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -42,17 +43,56 @@ func ownerOf(key types.NamespacedName, uid types.UID) engine.Owner {
 	return engine.Owner{Kind: ownerKind, Namespace: key.Namespace, Name: key.Name, UID: uid}
 }
 
+// notices are the owners whose status is to be written, one entry each.
+type notices struct {
+	mu      sync.Mutex
+	pending map[types.NamespacedName]bool
+	kick    chan struct{}
+}
+
+func newNotices() *notices {
+	return &notices{pending: map[types.NamespacedName]bool{}, kick: make(chan struct{}, 1)}
+}
+
 // Notify asks for o's status to be written. It is the engine's OnChange, so
-// it never blocks: a full channel drops the request, and the next reconcile
-// writes the status anyway.
+// it never blocks: the request waits in a set, one per owner, until
+// forwardStatus hands it to the controller.
 func (r *Reconciler) Notify(o engine.Owner) {
-	if o.Kind != ownerKind || r.statusEvents == nil {
+	n := r.notices
+	if o.Kind != ownerKind || n == nil {
 		return
 	}
-	ts := &standardv1alpha1.TriggerService{ObjectMeta: metav1.ObjectMeta{Namespace: o.Namespace, Name: o.Name}}
+	n.mu.Lock()
+	n.pending[types.NamespacedName{Namespace: o.Namespace, Name: o.Name}] = true
+	n.mu.Unlock()
 	select {
-	case r.statusEvents <- event.GenericEvent{Object: ts}:
+	case n.kick <- struct{}{}:
 	default:
+	}
+}
+
+// forwardStatus hands each owner Notify collected to the controller, until
+// ctx ends.
+func (r *Reconciler) forwardStatus(ctx context.Context) {
+	n := r.notices
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.kick:
+		}
+		n.mu.Lock()
+		keys := n.pending
+		n.pending = map[types.NamespacedName]bool{}
+		n.mu.Unlock()
+		for key := range keys {
+			ts := &standardv1alpha1.TriggerService{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+			select {
+			case r.statusEvents <- event.GenericEvent{Object: ts}:
+			case <-ctx.Done():
+				return
+			}
+		}
 	}
 }
 
@@ -62,14 +102,20 @@ func (r *Reconciler) reconcileInEngine(ctx context.Context, ts *standardv1alpha1
 	owner := ownerOf(client.ObjectKeyFromObject(ts), ts.UID)
 	cel := r.celExpressionsFor(ts)
 	var triggers []engine.Trigger
-	failed := map[string]string{}
+	failed := map[int]string{}
 	names := make([]string, 0, len(ts.Spec.Triggers))
+	seen := map[string]bool{}
 	for i, tm := range ts.Spec.Triggers {
 		name := tm.Name
 		if name == "" {
 			name = fmt.Sprintf("trigger-%d", i)
 		}
 		names = append(names, name)
+		if seen[name] {
+			failed[i] = fmt.Sprintf("trigger %s is named twice: an unnamed trigger is named trigger-<index>", name)
+			continue
+		}
+		seen[name] = true
 		if tm.Suspend {
 			continue
 		}
@@ -78,15 +124,16 @@ func (r *Reconciler) reconcileInEngine(ctx context.Context, ts *standardv1alpha1
 			err = r.Engine.Validate(t)
 		}
 		if err != nil {
-			failed[name] = err.Error()
+			failed[i] = err.Error()
 			continue
 		}
 		triggers = append(triggers, t)
 	}
-	if err := r.Engine.Sync(owner, triggers); err != nil {
+	// A worker made before the engine goes first, so no trigger fires twice.
+	if err := r.deleteWorkers(ctx, ts); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.deleteWorkers(ctx, ts); err != nil {
+	if err := r.Engine.Sync(owner, triggers); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.writeStatus(ctx, ts, names, failed)
@@ -151,15 +198,15 @@ func (r *Reconciler) deleteWorkers(ctx context.Context, ts *standardv1alpha1.Tri
 	return nil
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, ts *standardv1alpha1.TriggerService, names []string, failed map[string]string) error {
+func (r *Reconciler) writeStatus(ctx context.Context, ts *standardv1alpha1.TriggerService, names []string, failed map[int]string) error {
 	byName := map[string]engine.TriggerStatus{}
 	for _, st := range r.Engine.Status(ownerOf(client.ObjectKeyFromObject(ts), ts.UID)) {
 		byName[st.Name] = st
 	}
 	status := standardv1alpha1.TriggerServiceStatus{}
 	for i, name := range names {
-		out := standardv1alpha1.TriggerStatus{Name: name, Error: failed[name], Suspended: ts.Spec.Triggers[i].Suspend}
-		if st, ok := byName[name]; ok {
+		out := standardv1alpha1.TriggerStatus{Name: name, Error: failed[i], Suspended: ts.Spec.Triggers[i].Suspend}
+		if st, ok := byName[name]; ok && out.Error == "" {
 			out.LastFired = metaTime(st.LastFired)
 			out.LastResult = string(st.LastResult)
 			out.LastError = st.LastError
@@ -169,8 +216,9 @@ func (r *Reconciler) writeStatus(ctx context.Context, ts *standardv1alpha1.Trigg
 			for _, f := range st.History {
 				out.History = append(out.History, standardv1alpha1.TriggerFiring{Time: *metaTime(&f.Time), Result: string(f.Result), Error: f.Error})
 			}
-		} else if out.Suspended {
-			// A suspended trigger is not in the engine; it keeps what it recorded.
+		} else {
+			// A trigger suspended, or one that cannot start, is not in the
+			// engine; it keeps what it recorded.
 			out = priorStatus(ts, name, out)
 		}
 		if out.Error != "" || out.LastResult == string(engine.ResultFailed) {

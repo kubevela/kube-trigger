@@ -320,8 +320,13 @@ filter: (context.changed.status.phase & "Running") != _|_
 Test a map rather than a key inside it where the key may be removed: removing the only label drops the whole map, so
 `changed` holds `labels: null` and `context.changed.metadata.labels.tier` is absent.
 
-`metadata.resourceVersion` and `metadata.managedFields` change on every write, so `context.changed.metadata` is present
-on every update; test the fields under it that you care about.
+`metadata.resourceVersion` changes on every write, so `context.changed.metadata` is present on every update; test the
+fields under it that you care about.
+
+With the engine on (the default), what a watch caches is trimmed, and a filter or action sees the trimmed object:
+`metadata.managedFields` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are dropped, and a Secret's
+values are held as `sha256:` hashes, so `context.changed.data` still shows which keys changed but not their values.
+`--keep-secret-data` keeps the values. `--engine=false` sees objects whole, as earlier releases did.
 
 ## Actions
 
@@ -565,7 +570,19 @@ spec:
         logLevel: debug
 ```
 
-For each TriggerService the manager creates, in the TriggerService's namespace:
+The manager runs every TriggerService that names no worker in its own engine (see [In the manager](#in-the-manager)):
+no Deployment, one watch per cluster and kind shared by all of them, and a status per trigger:
+
+```
+NAME          TRIGGERS          LAST FIRED   FAILING   AGE
+my-triggers   2 (1 suspended)   89s          0         96s
+```
+
+Each trigger also takes `debounce`, `cooldown`, `concurrency` (`Allow`, `Forbid`, or one after another when unset) and
+`suspend`. A worker Deployment made for the TriggerService before is deleted.
+
+The rest of this section is about workers: a TriggerService that sets `spec.worker`, or every TriggerService when the
+manager runs with `--engine=false`. For each, the manager creates, in the TriggerService's namespace:
 
 - a ConfigMap with the TriggerService's name, holding its triggers;
 - a worker Deployment with the same name, which runs them;
@@ -590,6 +607,18 @@ of that name for itself ([#86](https://github.com/kubevela/kube-trigger/issues/8
 These are read when the worker is created. To apply a change to them afterwards, delete the worker Deployment and the
 manager creates it again ([#74](https://github.com/kubevela/kube-trigger/issues/74)).
 
+### In the manager
+
+These flags of the manager tune its engine:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--engine` | `true` | Run every TriggerService that names no worker in the manager. Off, each gets a worker. |
+| `--keep-secret-data` | `false` | Keep Secret values in the watch cache. Off, each is held as its hash. |
+| `--watch-namespace` | | Watch one namespace only, for an install without cluster-wide list rights. |
+| `--engine-workers` | `4` | Actions run at once, across every TriggerService. |
+| `--action-timeout` | `1m` | How long one action may run. |
+
 ## Configuration
 
 These settings tune how actions are run. Most installations do not need to change them.
@@ -601,7 +630,8 @@ cluster, set the TriggerService field shown, which is read when the worker is cr
 ### Engine
 
 Run the triggers in the shared engine: one watch per cluster and kind across every trigger, one poll per target,
-debounce and cooldown. Off, each source runs in the loop of earlier releases, which has none of these.
+debounce and cooldown. Off, each source runs in the loop of earlier releases, which has none of these. With it on,
+`--keep-secret-data` keeps Secret values in the watch cache, which otherwise holds their hashes.
 
 Default: `true`
 
@@ -641,7 +671,7 @@ Default: `5`
 
 ### Retry Delay
 
-First delay to retry actions in seconds, subsequent delay will grow exponentially, valid only when action retrying is
+First delay to retry actions in seconds, above 0; subsequent delays grow exponentially. Used only when action retrying is
 enabled.
 
 Default: `2`
@@ -717,8 +747,11 @@ Default: `true`
   with a TriggerService, the manager adds that namespace's `kube-trigger` ServiceAccount to the `kube-trigger`
   ClusterRoleBinding, and the entry stays there after the TriggerService is deleted. Anyone who may create a
   TriggerService can therefore act as a cluster admin through its actions.
-- **A TriggerService has no status.** `kubectl get triggerservice` shows a name and an age. To see whether a trigger is
-  running and what its events led to, read the worker's log.
+- **A TriggerService run by a worker has no status.** `kubectl get triggerservice` shows a name and an age. To see
+  whether a trigger is running and what its events led to, read the worker's log. One run in the manager's engine has
+  a status per trigger.
+- **A change while no engine runs fires nothing.** An object changed during a manager restart or leader handover does
+  not fire a resource trigger, and a schedule missed in that time is not made up.
 - **Worker settings are read once.** `spec.worker.properties` and the CEL annotation take effect when the worker is
   created ([#74](https://github.com/kubevela/kube-trigger/issues/74)).
 - **A CUE filter written as a constraint on `context` keeps every event**
