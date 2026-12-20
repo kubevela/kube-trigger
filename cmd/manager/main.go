@@ -21,7 +21,6 @@ package main
 import (
 	"context"
 	"flag"
-	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -207,8 +206,7 @@ func gatewayClients(cfg *rest.Config, local meta.RESTMapper) (engine.ClusterClie
 		}
 		// Discovery sends no context, so this config names the cluster itself.
 		c := rest.CopyConfig(cfg)
-		c.Wrap(multicluster.NewTransportWrapper())
-		c.Wrap(func(rt http.RoundTripper) http.RoundTripper { return inCluster{cluster: cluster, next: rt} })
+		c.Wrap(multicluster.NewTransportWrapper(multicluster.ForCluster(cluster)))
 		hc, err := rest.HTTPClientFor(c)
 		if err != nil {
 			return nil, nil, err
@@ -220,14 +218,4 @@ func gatewayClients(cfg *rest.Config, local meta.RESTMapper) (engine.ClusterClie
 		mappers[cluster] = m
 		return cli, m, nil
 	}, nil
-}
-
-// inCluster sends every request to one cluster.
-type inCluster struct {
-	cluster string
-	next    http.RoundTripper
-}
-
-func (t inCluster) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.next.RoundTrip(req.WithContext(multicluster.WithCluster(req.Context(), t.cluster)))
 }
