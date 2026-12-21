@@ -304,7 +304,8 @@ func (r *Reconciler) removeFromEngine(key types.NamespacedName) {
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&standardv1alpha1.TriggerService{}, builder.WithPredicates(
-			predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})))
+			predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Watches(&corev1alpha1.TriggerDefinition{}, handler.EnqueueRequestsFromMapFunc(r.usersOf))
 	if r.Engine != nil {
 		r.statusEvents = make(chan event.GenericEvent, 1024)
 		r.notices = newNotices()

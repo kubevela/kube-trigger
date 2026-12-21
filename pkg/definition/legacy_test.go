@@ -158,3 +158,41 @@ func TestMigrateAllWithNoDefinitionCRD(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n)
 }
+
+func TestAnActionAndAWorkerOfOneNameDoNotOverwriteEachOther(t *testing.T) {
+	ctx := context.Background()
+	action := legacy(Namespace, "trigger-action-default", "trigger-action", "action: true")
+	worker := legacy(Namespace, "trigger-worker-default", "trigger-worker", "worker: true")
+	for _, order := range [][]*unstructured.Unstructured{{action, worker}, {worker, action}} {
+		cli := migrationClient(t)
+		first, err := Migrate(ctx, cli, order[0].DeepCopy())
+		require.NoError(t, err)
+		require.Equal(t, Created, first)
+		second, err := Migrate(ctx, cli, order[1].DeepCopy())
+		require.NoError(t, err)
+		require.Equal(t, Kept, second)
+		require.Equal(t, order[0].GetName(), triggerDef(t, cli, "default").Annotations[MigratedFrom])
+	}
+}
+
+func TestACopyKeepsAttributesAndAnnotations(t *testing.T) {
+	old := legacy(Namespace, "trigger-action-x", "trigger-action", "x: 1")
+	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"owner": "team-a"}, "spec", "attributes"))
+	old.SetAnnotations(map[string]string{
+		"team":            "a",
+		lastAppliedConfig: `{"kind":"Definition"}`,
+	})
+	cli := migrationClient(t)
+	_, err := Migrate(context.Background(), cli, old)
+	require.NoError(t, err)
+	td := triggerDef(t, cli, "x")
+	require.JSONEq(t, `{"owner":"team-a"}`, string(td.Spec.Attributes.Raw))
+	require.Equal(t, "a", td.Annotations["team"])
+	require.NotContains(t, td.Annotations, lastAppliedConfig, "kubectl's record describes the Definition")
+
+	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"owner": "team-b"}, "spec", "attributes"))
+	m, err := Migrate(context.Background(), cli, old)
+	require.NoError(t, err)
+	require.Equal(t, Updated, m)
+	require.JSONEq(t, `{"owner":"team-b"}`, string(triggerDef(t, cli, "x").Spec.Attributes.Raw))
+}

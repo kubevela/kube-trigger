@@ -20,13 +20,16 @@ package definition
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -38,6 +41,10 @@ var LegacyGVK = schema.GroupVersionKind{Group: "core.oam.dev", Version: "v1alpha
 
 // MigratedFrom names the Definition a TriggerDefinition was copied from.
 const MigratedFrom = "trigger.oam.dev/migrated-from"
+
+// lastAppliedConfig is kubectl's record of the object it applied, which for a
+// copy would describe the Definition.
+const lastAppliedConfig = "kubectl.kubernetes.io/last-applied-configuration"
 
 // legacyTypes maps a Definition's type to a TriggerDefinition's, with the
 // prefix its name may carry.
@@ -86,6 +93,13 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 	}
 	name := strings.TrimPrefix(old.GetName(), legacy.prefix)
 	spec := corev1alpha1.TriggerDefinitionSpec{Type: legacy.typ, Templates: templates}
+	if attrs, found, err := unstructured.NestedFieldNoCopy(old.Object, "spec", "attributes"); err == nil && found && attrs != nil {
+		raw, err := json.Marshal(attrs)
+		if err != nil {
+			return Skipped, fmt.Errorf("definition %s: attributes: %w", old.GetName(), err)
+		}
+		spec.Attributes = &runtime.RawExtension{Raw: raw}
+	}
 
 	cur := &corev1alpha1.TriggerDefinition{}
 	err = cli.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, cur)
@@ -94,7 +108,7 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 		td := &corev1alpha1.TriggerDefinition{Spec: spec}
 		td.Namespace, td.Name = Namespace, name
 		td.Labels = maps.Clone(old.GetLabels())
-		td.Annotations = map[string]string{MigratedFrom: old.GetName()}
+		td.Annotations = copiedAnnotations(old)
 		if err := cli.Create(ctx, td); err != nil {
 			return Skipped, err
 		}
@@ -103,7 +117,9 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 		return Skipped, err
 	}
 	from, copied := cur.Annotations[MigratedFrom]
-	if !copied {
+	if !copied || cur.Spec.Type != legacy.typ {
+		// Written by hand, or an action and a worker of one name: the first
+		// copy keeps it.
 		return Kept, nil
 	}
 	// A prefixed name outranks the unprefixed one it was copied from.
@@ -111,19 +127,43 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 	if from != old.GetName() && !outranks {
 		return Kept, nil
 	}
-	if from == old.GetName() && equalSpec(cur.Spec, spec) {
+	annotations := copiedAnnotations(old)
+	if from == old.GetName() && equalSpec(cur.Spec, spec) && maps.Equal(cur.Annotations, annotations) {
 		return Unchanged, nil
 	}
 	cur.Spec = spec
-	cur.Annotations[MigratedFrom] = old.GetName()
+	cur.Annotations = annotations
 	if err := cli.Update(ctx, cur); err != nil {
 		return Skipped, err
 	}
 	return Updated, nil
 }
 
+// copiedAnnotations is old's annotations for its copy: kubectl's record of
+// the Definition left out, and MigratedFrom added.
+func copiedAnnotations(old *unstructured.Unstructured) map[string]string {
+	a := maps.Clone(old.GetAnnotations())
+	if a == nil {
+		a = map[string]string{}
+	}
+	delete(a, lastAppliedConfig)
+	a[MigratedFrom] = old.GetName()
+	return a
+}
+
 func equalSpec(a, b corev1alpha1.TriggerDefinitionSpec) bool {
-	return a.Type == b.Type && maps.Equal(a.Templates, b.Templates)
+	return a.Type == b.Type && maps.Equal(a.Templates, b.Templates) && equalJSON(a.Attributes, b.Attributes)
+}
+
+func equalJSON(a, b *runtime.RawExtension) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	var x, y interface{}
+	if json.Unmarshal(a.Raw, &x) != nil || json.Unmarshal(b.Raw, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 // MigrateAll copies every Definition in vela-system, reporting how many

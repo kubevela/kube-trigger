@@ -755,10 +755,13 @@ copy changes three fields:
 | `metadata.name` | `trigger-action-label-resource` | `label-resource` |
 | `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
 
-- A copy carries the `trigger.oam.dev/migrated-from` annotation and follows changes to its `Definition`. Edit the
+- A copy keeps the `Definition`'s labels, annotations and attributes, carries the `trigger.oam.dev/migrated-from`
+  annotation, and follows changes to its `Definition`. Edit the
   `TriggerDefinition` instead by removing the annotation, which stops the copying.
 - A `TriggerDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
 - Where `task` and `trigger-action-task` both exist, the prefixed one wins, as it did before.
+- An action and a worker that end up with one name (`trigger-action-default`, `trigger-worker-default`) can't both
+  be copied: the first keeps it, and the manager logs the other, which needs renaming by hand.
 - The old `Definition`s stay in place, so the previous release still finds its actions on a downgrade.
 
 `config/crd/` still installs `definitions.core.oam.dev` for this release. Once your `Definition`s are rewritten as
