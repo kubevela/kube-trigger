@@ -44,6 +44,7 @@ import (
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/pkg/action"
 	"github.com/kubevela/kube-trigger/pkg/config"
+	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 	"github.com/kubevela/kube-trigger/pkg/eventhandler"
 	"github.com/kubevela/kube-trigger/pkg/executor"
@@ -193,6 +194,11 @@ func run(ctx context.Context) error {
 	cli, err := client.GetClient()
 	if err != nil {
 		return err
+	}
+	if n, err := definition.MigrateAll(ctx, cli); err != nil {
+		return errors.Wrap(err, "cannot copy Definitions to TriggerDefinitions")
+	} else if n > 0 {
+		logrus.Infof("copied %d Definitions to TriggerDefinitions", n)
 	}
 
 	// Create registries for Sources

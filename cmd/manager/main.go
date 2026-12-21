@@ -41,6 +41,7 @@ import (
 
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/controllers/legacydefinition"
 	"github.com/kubevela/kube-trigger/controllers/triggerservice"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 )
@@ -128,6 +129,12 @@ func main() {
 	if err = r.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TriggerService")
 		os.Exit(1)
+	}
+	if watching, err := (&legacydefinition.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "legacy-definition")
+		os.Exit(1)
+	} else if watching {
+		setupLog.Info("copying Definitions in vela-system to TriggerDefinitions")
 	}
 	//+kubebuilder:scaffold:builder
 

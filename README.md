@@ -745,7 +745,9 @@ Default: `true`
 ## Upgrading from `Definition`
 
 Actions and worker templates were `Definition` objects (`definitions.core.oam.dev`) and are now `TriggerDefinition`s,
-which kube-trigger reads alone. To move one of your own, change three things and apply it again:
+which kube-trigger reads alone. For this release kube-trigger copies them for you: the manager watches every
+`Definition` in `vela-system` and writes its `TriggerDefinition`, and `kubetrigger` does the same once at startup. A
+copy changes three fields:
 
 | Field | Before | After |
 | --- | --- | --- |
@@ -753,9 +755,15 @@ which kube-trigger reads alone. To move one of your own, change three things and
 | `metadata.name` | `trigger-action-label-resource` | `label-resource` |
 | `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
 
-Apply `config/crd/` and `config/definition/` for the built-in ones, then delete each old `Definition` once its
-replacement has applied: `kubectl get definitions.core.oam.dev -n vela-system` lists them. With none left, the
-`definitions.core.oam.dev` CRD can be deleted; KubeVela's own definitions are other kinds and are unaffected.
+- A copy carries the `trigger.oam.dev/migrated-from` annotation and follows changes to its `Definition`. Edit the
+  `TriggerDefinition` instead by removing the annotation, which stops the copying.
+- A `TriggerDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
+- Where `task` and `trigger-action-task` both exist, the prefixed one wins, as it did before.
+- The old `Definition`s stay in place, so the previous release still finds its actions on a downgrade.
+
+`config/crd/` still installs `definitions.core.oam.dev` for this release. Once your `Definition`s are rewritten as
+`TriggerDefinition`s (`kubectl get definitions.core.oam.dev -n vela-system` lists what is left), delete them; the
+next release stops copying and drops the CRD. KubeVela's own definitions are other kinds and are unaffected.
 
 ## Known limitations
 
