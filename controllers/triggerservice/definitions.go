@@ -23,6 +23,7 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
@@ -38,6 +39,7 @@ func (r *Reconciler) usersOf(ctx context.Context, o client.Object) []ctrl.Reques
 	}
 	list := &standardv1alpha1.TriggerServiceList{}
 	if err := r.List(ctx, list); err != nil {
+		log.FromContext(ctx).Error(err, "cannot list the TriggerServices that may name a TriggerDefinition", "triggerDefinition", td.Name)
 		return nil
 	}
 	var reqs []ctrl.Request
@@ -49,22 +51,21 @@ func (r *Reconciler) usersOf(ctx context.Context, o client.Object) []ctrl.Reques
 	return reqs
 }
 
+// uses matches by name alone, whatever td's type, so a TriggerService that
+// named it as the other type also sees it change.
 func uses(ts *standardv1alpha1.TriggerService, td *corev1alpha1.TriggerDefinition) bool {
-	switch td.Spec.Type {
-	case corev1alpha1.TypeWorker:
-		if ts.Spec.Worker == nil {
-			return false
-		}
+	if ts.Spec.Worker != nil {
 		name := ts.Spec.Worker.Template
 		if name == "" {
 			name = "default"
 		}
-		return name == td.Name
-	case corev1alpha1.TypeAction:
-		for _, t := range ts.Spec.Triggers {
-			if t.Action.Type == td.Name {
-				return true
-			}
+		if name == td.Name {
+			return true
+		}
+	}
+	for _, t := range ts.Spec.Triggers {
+		if t.Action.Type == td.Name {
+			return true
 		}
 	}
 	return false

@@ -50,6 +50,7 @@ func TestATriggerDefinitionReconcilesTheTriggerServicesThatNameIt(t *testing.T) 
 	}
 	require.Equal(t, []string{"uses-label"}, names(td("vela-system", "label", corev1alpha1.TypeAction)))
 	require.Equal(t, []string{"with-worker"}, names(td("vela-system", "default", corev1alpha1.TypeWorker)))
-	require.Empty(t, names(td("vela-system", "default", corev1alpha1.TypeAction)))
+	require.Equal(t, []string{"with-worker"}, names(td("vela-system", "default", corev1alpha1.TypeAction)),
+		"a type change reaches what named it as the other type")
 	require.Empty(t, names(td("team-a", "label", corev1alpha1.TypeAction)), "only vela-system is read")
 }

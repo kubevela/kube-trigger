@@ -756,7 +756,7 @@ copy changes three fields:
 | `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
 
 - A copy keeps the `Definition`'s labels, annotations and attributes, carries the `trigger.oam.dev/migrated-from`
-  annotation, and follows changes to its `Definition`. Edit the
+  annotation, and follows later changes to any of them. Edit the
   `TriggerDefinition` instead by removing the annotation, which stops the copying.
 - A `TriggerDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
 - Where `task` and `trigger-action-task` both exist, the prefixed one wins, as it did before.

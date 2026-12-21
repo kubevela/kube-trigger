@@ -196,3 +196,24 @@ func TestACopyKeepsAttributesAndAnnotations(t *testing.T) {
 	require.Equal(t, Updated, m)
 	require.JSONEq(t, `{"owner":"team-b"}`, string(triggerDef(t, cli, "x").Spec.Attributes.Raw))
 }
+
+func TestACopyFollowsLabelsAndLargeNumbers(t *testing.T) {
+	ctx := context.Background()
+	cli := migrationClient(t)
+	old := legacy(Namespace, "trigger-action-x", "trigger-action", "x: 1")
+	old.SetLabels(map[string]string{"team": "a"})
+	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"id": int64(9007199254740993)}, "spec", "attributes"))
+	_, err := Migrate(ctx, cli, old)
+	require.NoError(t, err)
+
+	old.SetLabels(map[string]string{"team": "b"})
+	m, err := Migrate(ctx, cli, old)
+	require.NoError(t, err)
+	require.Equal(t, Updated, m, "a label change")
+	require.Equal(t, "b", triggerDef(t, cli, "x").Labels["team"])
+
+	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"id": int64(9007199254740992)}, "spec", "attributes"))
+	m, err = Migrate(ctx, cli, old)
+	require.NoError(t, err)
+	require.Equal(t, Updated, m, "integers past 2^53 that a float reads as equal")
+}

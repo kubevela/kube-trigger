@@ -19,6 +19,7 @@ SPDX-License-Identifier: Apache-2.0
 package definition
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,10 +129,12 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 		return Kept, nil
 	}
 	annotations := copiedAnnotations(old)
-	if from == old.GetName() && equalSpec(cur.Spec, spec) && maps.Equal(cur.Annotations, annotations) {
+	if from == old.GetName() && equalSpec(cur.Spec, spec) && maps.Equal(cur.Annotations, annotations) &&
+		maps.Equal(cur.Labels, old.GetLabels()) {
 		return Unchanged, nil
 	}
 	cur.Spec = spec
+	cur.Labels = maps.Clone(old.GetLabels())
 	cur.Annotations = annotations
 	if err := cli.Update(ctx, cur); err != nil {
 		return Skipped, err
@@ -159,11 +162,17 @@ func equalJSON(a, b *runtime.RawExtension) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	var x, y interface{}
-	if json.Unmarshal(a.Raw, &x) != nil || json.Unmarshal(b.Raw, &y) != nil {
-		return false
-	}
-	return reflect.DeepEqual(x, y)
+	x, errX := decodeJSON(a.Raw)
+	y, errY := decodeJSON(b.Raw)
+	return errX == nil && errY == nil && reflect.DeepEqual(x, y)
+}
+
+// decodeJSON keeps numbers as written, so large integers compare exactly.
+func decodeJSON(raw []byte) (interface{}, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v interface{}
+	return v, d.Decode(&v)
 }
 
 // MigrateAll copies every Definition in vela-system, reporting how many
