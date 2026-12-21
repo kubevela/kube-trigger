@@ -22,17 +22,17 @@ import (
 	"context"
 
 	"github.com/kubevela/pkg/cue/cuex"
-	"github.com/kubevela/pkg/util/template/definition"
 	"github.com/pkg/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 	"github.com/kubevela/kube-trigger/pkg/expression"
-	"github.com/kubevela/kube-trigger/pkg/types"
 )
 
-// CUEAction is a trigger-action Definition as the engine runs it. Its
+// CUEAction is an action TriggerDefinition as the engine runs it. Its
 // template is loaded and its property expressions planned once, when the
 // trigger is synced, not on every event.
 type CUEAction struct {
@@ -43,14 +43,14 @@ type CUEAction struct {
 
 var _ engine.Action = &CUEAction{}
 
-// NewCUEAction loads meta's Definition. celExpressions renders $( ) in its
+// NewCUEAction loads meta's TriggerDefinition. celExpressions renders $( ) in its
 // properties for each event.
 func NewCUEAction(ctx context.Context, cli client.Client, meta v1alpha1.ActionMeta, celExpressions bool) (*CUEAction, error) {
-	template, err := definition.NewTemplateLoader(ctx, cli).LoadTemplate(ctx, meta.Type, definition.WithType(types.DefinitionTypeTriggerAction))
+	template, err := definition.Load(ctx, cli, corev1alpha1.TypeAction, meta.Type)
 	if err != nil {
 		return nil, errors.WithMessagef(err, "no such action found: %s", meta.Type)
 	}
-	a := &CUEAction{meta: meta, template: template.Compile()}
+	a := &CUEAction{meta: meta, template: template}
 	if celExpressions {
 		if a.props, err = expression.NewProperties(meta.Properties); err != nil {
 			return nil, errors.WithMessagef(err, "properties of action %s", meta.Type)

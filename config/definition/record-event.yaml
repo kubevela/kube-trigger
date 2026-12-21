@@ -1,10 +1,10 @@
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: TriggerDefinition
 metadata:
-  name: trigger-action-record-event
+  name: record-event
   namespace: vela-system
 spec:
-  type: trigger-action
+  type: action
   templates:
     main.cue: |
       import (

@@ -45,12 +45,12 @@ import (
 
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/util/slices"
-	"github.com/kubevela/pkg/util/template/definition"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/controllers/utils"
+	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/engine"
-	triggertypes "github.com/kubevela/kube-trigger/pkg/types"
 )
 
 // Reconciler reconciles a TriggerService object.
@@ -176,11 +176,11 @@ func (r *Reconciler) createWorker(ctx context.Context, ts *standardv1alpha1.Trig
 		}
 		opts = append(opts, cuex.WithExtraData("parameter", ts.Spec.Worker.Properties))
 	}
-	template, err := definition.NewTemplateLoader(ctx, r.Client).LoadTemplate(ctx, templateName, definition.WithType(triggertypes.DefinitionTypeTriggerWorker))
+	template, err := definition.Load(ctx, r.Client, corev1alpha1.TypeWorker, templateName)
 	if err != nil {
 		return err
 	}
-	v, err := cuex.CompileStringWithOptions(ctx, template.Compile(), opts...)
+	v, err := cuex.CompileStringWithOptions(ctx, template, opts...)
 	if err != nil {
 		return err
 	}

@@ -19,10 +19,11 @@ SPDX-License-Identifier: Apache-2.0
 package client
 
 import (
-	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 )
 
 var k8sClient client.Client
@@ -35,7 +36,7 @@ func GetClient() (client.Client, error) {
 	}
 
 	conf := ctrl.GetConfigOrDie()
-	err := oamv1alpha1.AddToScheme(scheme.Scheme)
+	err := corev1alpha1.AddToScheme(scheme.Scheme)
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,10 @@
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: TriggerDefinition
 metadata:
-  name: trigger-action-create-event-listener
+  name: create-event-listener
   namespace: vela-system
 spec:
-  type: trigger-action
+  type: action
   templates:
     main.cue: |
       import (

@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +30,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 )
@@ -43,10 +43,10 @@ func noClients(context.Context, string) (dynamic.Interface, meta.RESTMapper, err
 // its place, and one that cannot start leaves the rest running.
 func TestTheConfigFileRunsInTheEngine(t *testing.T) {
 	scheme := runtime.NewScheme()
-	require.NoError(t, oamv1alpha1.AddToScheme(scheme))
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&oamv1alpha1.Definition{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "trigger-action-record"},
-		Spec: oamv1alpha1.DefinitionSpec{Type: "trigger-action", Templates: map[string]string{
+	require.NoError(t, corev1alpha1.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1alpha1.TriggerDefinition{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "record"},
+		Spec: corev1alpha1.TriggerDefinitionSpec{Type: corev1alpha1.TypeAction, Templates: map[string]string{
 			"main.cue": "parameter: {message: *\"\" | string}",
 		}},
 	}).Build()

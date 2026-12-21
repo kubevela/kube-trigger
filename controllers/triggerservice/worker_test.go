@@ -23,7 +23,6 @@ import (
 	"os"
 	"testing"
 
-	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -31,14 +30,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 )
 
-func defaultWorker(t *testing.T) *oamv1alpha1.Definition {
+func defaultWorker(t *testing.T) *corev1alpha1.TriggerDefinition {
 	t.Helper()
 	b, err := os.ReadFile("../../config/definition/default.yaml")
 	require.NoError(t, err)
-	def := &oamv1alpha1.Definition{}
+	def := &corev1alpha1.TriggerDefinition{}
 	require.NoError(t, yaml.Unmarshal(b, def))
 	return def
 }

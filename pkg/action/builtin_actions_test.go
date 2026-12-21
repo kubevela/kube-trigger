@@ -159,7 +159,7 @@ func TestBuiltinActionsCompile(t *testing.T) {
 			} `json:"spec"`
 		}
 		require.NoError(t, yaml.Unmarshal(b, &def))
-		if def.Spec.Type != "trigger-action" {
+		if def.Spec.Type != "action" {
 			continue
 		}
 		actions++

@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	oamv1alpha1 "github.com/kubevela/pkg/apis/oam/v1alpha1"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -38,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 )
@@ -47,10 +47,10 @@ func newEngineReconciler(t *testing.T, objs ...client.Object) *Reconciler {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, standardv1alpha1.AddToScheme(scheme))
-	require.NoError(t, oamv1alpha1.AddToScheme(scheme))
-	action := &oamv1alpha1.Definition{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "trigger-action-record"},
-		Spec: oamv1alpha1.DefinitionSpec{Type: "trigger-action", Templates: map[string]string{
+	require.NoError(t, corev1alpha1.AddToScheme(scheme))
+	action := &corev1alpha1.TriggerDefinition{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "record"},
+		Spec: corev1alpha1.TriggerDefinitionSpec{Type: corev1alpha1.TypeAction, Templates: map[string]string{
 			"main.cue": "parameter: {message: *\"\" | string}",
 		}},
 	}

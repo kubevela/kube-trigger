@@ -79,8 +79,8 @@ New Go files need the licence header that the other files start with; `make chec
 
 ## Adding an action
 
-An action is a CUE template in a `Definition`, so adding one needs no Go. The README shows
-[how to write one](README.md#writing-your-own-action). To propose a built-in action, add its Definition under
+An action is a CUE template in a `TriggerDefinition`, so adding one needs no Go. The README shows
+[how to write one](README.md#writing-your-own-action). To propose a built-in action, add its TriggerDefinition under
 `config/definition`, and a test that renders it.
 
 ## More

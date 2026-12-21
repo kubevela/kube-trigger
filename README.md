@@ -31,6 +31,7 @@ Applications do.
 - [Actions](#actions)
 - [TriggerService](#triggerservice)
 - [Configuration](#configuration)
+- [Upgrading from `Definition`](#upgrading-from-definition)
 - [Known limitations](#known-limitations)
 - [Contributing](#contributing)
 
@@ -136,9 +137,9 @@ kubectl apply -f config/definition/
 
 | Directory | What it installs |
 | --- | --- |
-| `config/crd/` | The `TriggerService`, `EventListener` and `Definition` CRDs. |
+| `config/crd/` | The `TriggerService`, `EventListener` and `TriggerDefinition` CRDs. |
 | `config/manager/` | The `vela-system` namespace, the manager that turns each TriggerService into a worker, and their RBAC. |
-| `config/definition/` | The built-in [actions](#actions) and the worker template, as `Definition` objects in `vela-system`. |
+| `config/definition/` | The built-in [actions](#actions) and the worker template, as `TriggerDefinition` objects in `vela-system`. |
 
 Apply them in this order. The definitions live in `vela-system`, which `config/manager/` creates, so on a cluster
 without KubeVela they cannot be applied first.
@@ -490,18 +491,18 @@ created, so set it before creating the TriggerService, or delete the worker Depl
 
 ### Writing your own action
 
-An action is a [CUE](https://cuelang.org) template in a `Definition` object. `parameter` holds the action's properties
+An action is a [CUE](https://cuelang.org) template in a `TriggerDefinition` object. `parameter` holds the action's properties
 and `context` the event. The template does its work by calling a provider such as `kube.#Patch`, `kube.#Apply` or
 `kube.#Get` from `vela/kube`.
 
 ```yaml
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: TriggerDefinition
 metadata:
-  name: trigger-action-label-resource
+  name: label-resource
   namespace: vela-system
 spec:
-  type: trigger-action
+  type: action
   templates:
     main.cue: |
       import "vela/kube"
@@ -531,7 +532,7 @@ spec:
       }
 ```
 
-The Definition is named `trigger-action-<type>` and lives in `vela-system`. Once applied, it is used like any other:
+The TriggerDefinition is named as the action's `type` and lives in `vela-system`. Once applied, it is used like any other:
 
 ```yaml
 action:
@@ -740,6 +741,20 @@ Default: `true`
 | CLI                        | ENV    | TriggerService                                                            |
 |----------------------------|--------|---------------------------------------------------------------------------|
 | `--enable-cel-expressions` | `ENABLE_CEL_EXPRESSIONS` | `metadata.annotations["trigger.oam.dev/cel-expressions"]` (`"false"` opts out) |
+
+## Upgrading from `Definition`
+
+Actions and worker templates were `Definition` objects (`definitions.core.oam.dev`) and are now `TriggerDefinition`s,
+which kube-trigger reads alone. To move one of your own, change three things and apply it again:
+
+| Field | Before | After |
+| --- | --- | --- |
+| `kind` | `Definition` | `TriggerDefinition` |
+| `metadata.name` | `trigger-action-label-resource` | `label-resource` |
+| `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
+
+Apply `config/crd/` and `config/definition/` for the built-in ones. Once no `Definition` is left, the
+`definitions.core.oam.dev` CRD can be deleted; KubeVela's own definitions are other kinds and are unaffected.
 
 ## Known limitations
 

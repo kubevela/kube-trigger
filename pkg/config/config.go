@@ -23,14 +23,14 @@ import (
 	stderrors "errors"
 	"fmt"
 
-	"github.com/kubevela/pkg/util/template/definition"
 	"github.com/pkg/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/expression"
 	sourceregistry "github.com/kubevela/kube-trigger/pkg/source/registry"
-	"github.com/kubevela/kube-trigger/pkg/types"
 )
 
 // Config is what actually stores configs in memory.
@@ -50,7 +50,7 @@ func (c *Config) Validate(ctx context.Context, cli client.Client, sourceReg *sou
 		if _, ok := sourceReg.Get(w.Source.Type); !ok {
 			return fmt.Errorf("no such source found: %s", w.Source.Type)
 		}
-		if _, err := definition.NewTemplateLoader(ctx, cli).LoadTemplate(ctx, w.Action.Type, definition.WithType(types.DefinitionTypeTriggerAction)); err != nil {
+		if _, err := definition.Load(ctx, cli, corev1alpha1.TypeAction, w.Action.Type); err != nil {
 			return errors.WithMessagef(err, "no such action found: %s", w.Action.Type)
 		}
 	}
