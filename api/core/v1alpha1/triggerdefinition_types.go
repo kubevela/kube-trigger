@@ -24,7 +24,7 @@ import (
 )
 
 // TriggerDefinitionType says what a TriggerDefinition's template is for.
-// +kubebuilder:validation:Enum=action;worker;source
+// +kubebuilder:validation:Enum=action;worker
 type TriggerDefinitionType string
 
 const (
@@ -33,12 +33,10 @@ const (
 	// TypeWorker renders the worker Deployment of a TriggerService that names
 	// a worker.
 	TypeWorker TriggerDefinitionType = "worker"
-	// TypeSource is a source a trigger watches.
-	TypeSource TriggerDefinitionType = "source"
 )
 
-// TriggerDefinition is a CUE template kube-trigger runs: an action, a worker
-// or a source, found by its name in vela-system.
+// TriggerDefinition is a CUE template kube-trigger runs: an action or a
+// worker, found by its name in vela-system.
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

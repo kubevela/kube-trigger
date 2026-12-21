@@ -753,7 +753,8 @@ which kube-trigger reads alone. To move one of your own, change three things and
 | `metadata.name` | `trigger-action-label-resource` | `label-resource` |
 | `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
 
-Apply `config/crd/` and `config/definition/` for the built-in ones. Once no `Definition` is left, the
+Apply `config/crd/` and `config/definition/` for the built-in ones, then delete each old `Definition` once its
+replacement has applied: `kubectl get definitions.core.oam.dev -n vela-system` lists them. With none left, the
 `definitions.core.oam.dev` CRD can be deleted; KubeVela's own definitions are other kinds and are unaffected.
 
 ## Known limitations

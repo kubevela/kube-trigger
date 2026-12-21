@@ -25,8 +25,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          TriggerDefinition is a CUE template kube-trigger runs: an action, a worker
-          or a source, found by its name in vela-system.
+          TriggerDefinition is a CUE template kube-trigger runs: an action or a
+          worker, found by its name in vela-system.
         properties:
           apiVersion:
             description: |-
@@ -63,7 +63,6 @@ spec:
                 enum:
                 - action
                 - worker
-                - source
                 type: string
             required:
             - templates
