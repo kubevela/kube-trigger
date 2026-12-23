@@ -20,11 +20,11 @@ package triggerservice
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"strconv"
 
 	"cuelang.org/go/cue"
-	"github.com/crossplane/crossplane-runtime/pkg/meta"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	appsv1 "k8s.io/api/apps/v1"
@@ -36,15 +36,21 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/kubevela/pkg/cue/cuex"
 	"github.com/kubevela/pkg/util/slices"
-	"github.com/kubevela/pkg/util/template/definition"
 
+	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/controllers/utils"
-	triggertypes "github.com/kubevela/kube-trigger/pkg/types"
+	"github.com/kubevela/kube-trigger/pkg/engine"
 )
 
 // Reconciler reconciles a TriggerService object.
@@ -58,6 +64,13 @@ type Reconciler struct {
 	// RequireCELExpressionOptIn keeps expressions to TriggerServices annotated
 	// for them.
 	RequireCELExpressionOptIn bool
+
+	// Engine runs every TriggerService that names no worker in this process.
+	// Nil gives each one a worker Deployment, as before the engine.
+	Engine *engine.Engine
+
+	statusEvents chan event.GenericEvent
+	notices      *notices
 }
 
 // celExpressionsFor reports whether ts's worker renders $( ) expressions: on
@@ -81,8 +94,7 @@ var (
 )
 
 const (
-	triggerNameLabel        string = "trigger.oam.dev/name"
-	triggerServiceFinalizer string = "trigger.oam.dev/trigger-service-finalizer"
+	triggerNameLabel string = "trigger.oam.dev/name"
 )
 
 //+kubebuilder:rbac:groups=standard.oam.dev,resources=kubetriggerconfigs,verbs=get;list;watch;create;update;patch;delete
@@ -100,15 +112,28 @@ const (
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ts := &standardv1alpha1.TriggerService{}
 	logger = logger.WithField("trigger-service", req.NamespacedName)
-	if err := r.Get(ctx, req.NamespacedName, ts); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.Get(ctx, req.NamespacedName, ts); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.removeFromEngine(req.NamespacedName)
+			return ctrl.Result{}, nil
+		}
 		logger.Error(err, "failed to get TriggerService")
 		return ctrl.Result{}, err
 	}
 	logger.Infof("Reconciling TriggerService %s", req.Name)
-	if ts.ObjectMeta.GetDeletionTimestamp() != nil {
-		if !meta.FinalizerExists(ts, triggerServiceFinalizer) {
-			meta.AddFinalizer(ts, triggerServiceFinalizer)
-			return ctrl.Result{}, r.Update(ctx, ts)
+	if ts.GetDeletionTimestamp() != nil {
+		r.removeFromEngine(req.NamespacedName)
+		return ctrl.Result{}, nil
+	}
+	if r.Engine != nil && ts.Spec.Worker == nil {
+		return r.reconcileInEngine(ctx, ts)
+	}
+	r.removeFromEngine(req.NamespacedName)
+	if len(ts.Status.Triggers) > 0 || ts.Status.Summary != "" {
+		// What the engine recorded says nothing of a worker's triggers.
+		ts.Status = standardv1alpha1.TriggerServiceStatus{}
+		if err := r.Status().Update(ctx, ts); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -118,7 +143,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	deploymentList := &appsv1.DeploymentList{}
-	if err := r.List(ctx, deploymentList, client.MatchingLabels(map[string]string{
+	if err := r.List(ctx, deploymentList, client.InNamespace(ts.Namespace), client.MatchingLabels(map[string]string{
 		triggerNameLabel: ts.Name,
 	})); err != nil {
 		return ctrl.Result{}, err
@@ -135,8 +160,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
+// workerTemplate renders a TriggerService's worker Deployment and its roles.
+//
+//go:embed worker.cue
+var workerTemplate string
+
 func (r *Reconciler) createWorker(ctx context.Context, ts *standardv1alpha1.TriggerService) error {
-	templateName := "default"
 	opts := make([]cuex.CompileOption, 0)
 	triggerService := map[string]string{
 		"name":      ts.Name,
@@ -146,16 +175,9 @@ func (r *Reconciler) createWorker(ctx context.Context, ts *standardv1alpha1.Trig
 	triggerService["celExpressions"] = strconv.FormatBool(r.celExpressionsFor(ts))
 	opts = append(opts, cuex.WithExtraData("triggerService", triggerService))
 	if ts.Spec.Worker != nil {
-		if ts.Spec.Worker.Template != "" {
-			templateName = ts.Spec.Worker.Template
-		}
 		opts = append(opts, cuex.WithExtraData("parameter", ts.Spec.Worker.Properties))
 	}
-	template, err := definition.NewTemplateLoader(ctx, r.Client).LoadTemplate(ctx, templateName, definition.WithType(triggertypes.DefinitionTypeTriggerWorker))
-	if err != nil {
-		return err
-	}
-	v, err := cuex.CompileStringWithOptions(ctx, template.Compile(), opts...)
+	v, err := cuex.CompileStringWithOptions(ctx, workerTemplate, opts...)
 	if err != nil {
 		return err
 	}
@@ -267,9 +289,30 @@ func (r *Reconciler) restartPod(ctx context.Context, ts *standardv1alpha1.Trigge
 	return nil
 }
 
-// SetupWithManager sets up the controller with the Manager.
+func (r *Reconciler) removeFromEngine(key types.NamespacedName) {
+	if r.Engine != nil {
+		r.Engine.Remove(ownerOf(key, ""))
+	}
+}
+
+// SetupWithManager sets up the controller with the Manager. Status writes do
+// not reconcile: only a changed spec or annotation does, or the engine asking
+// for a trigger's status to be written.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&standardv1alpha1.TriggerService{}).
-		Complete(r)
+	b := ctrl.NewControllerManagedBy(mgr).
+		For(&standardv1alpha1.TriggerService{}, builder.WithPredicates(
+			predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Watches(&corev1alpha1.ActionDefinition{}, handler.EnqueueRequestsFromMapFunc(r.usersOf))
+	if r.Engine != nil {
+		r.statusEvents = make(chan event.GenericEvent, 1024)
+		r.notices = newNotices()
+		b = b.WatchesRawSource(source.Channel(r.statusEvents, &handler.EnqueueRequestForObject{}))
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			r.forwardStatus(ctx)
+			return nil
+		})); err != nil {
+			return err
+		}
+	}
+	return b.Complete(r)
 }

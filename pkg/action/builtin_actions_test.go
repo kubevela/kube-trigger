@@ -154,12 +154,10 @@ func TestBuiltinActionsCompile(t *testing.T) {
 		b, err := os.ReadFile(file)
 		require.NoError(t, err)
 		var def struct {
-			Spec struct {
-				Type string `json:"type"`
-			} `json:"spec"`
+			Kind string `json:"kind"`
 		}
 		require.NoError(t, yaml.Unmarshal(b, &def))
-		if def.Spec.Type != "trigger-action" {
+		if def.Kind != "ActionDefinition" {
 			continue
 		}
 		actions++

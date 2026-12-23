@@ -16,7 +16,20 @@ spec:
     singular: triggerservice
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.summary
+      name: Triggers
+      type: string
+    - jsonPath: .status.lastFired
+      name: Last Fired
+      type: date
+    - jsonPath: .status.failing
+      name: Failing
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: TriggerService is the Schema for the kubetriggerconfigs API.
@@ -62,7 +75,36 @@ spec:
                       required:
                       - type
                       type: object
+                    concurrency:
+                      description: |-
+                        Concurrency is Forbid, to drop an event while the last action runs, or
+                        Allow. Unset runs them one after another.
+                      enum:
+                      - Allow
+                      - Forbid
+                      type: string
+                    cooldown:
+                      description: |-
+                        Cooldown drops an event that comes less than this long after the
+                        trigger last fired.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: cannot be negative
+                        rule: duration(self) >= duration('0s')
+                    debounce:
+                      description: |-
+                        Debounce fires once for a burst of changes to one object, after it has
+                        been quiet this long.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: cannot be negative
+                        rule: duration(self) >= duration('0s')
                     filter:
+                      type: string
+                    name:
+                      description: |-
+                        Name is unique in its TriggerService; it defaults to trigger-<index>.
+                        Naming a trigger keeps its watch when triggers before it are removed.
                       type: string
                     source:
                       description: Source defines the Source of trigger.
@@ -76,22 +118,110 @@ spec:
                       - properties
                       - type
                       type: object
+                    suspend:
+                      description: Suspend stops the trigger firing without removing
+                        it.
+                      type: boolean
                   required:
                   - action
                   - source
                   type: object
                 type: array
               worker:
-                description: Worker defines the config of the worker
+                description: |-
+                  Worker runs the TriggerService's triggers in a Deployment of its own, from
+                  kube-trigger's worker template.
                 properties:
                   properties:
+                    description: Properties are the worker template's parameters.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
-                  template:
-                    type: string
                 type: object
             required:
             - triggers
+            type: object
+          status:
+            description: |-
+              TriggerServiceStatus is what the manager knows about each trigger. Only a
+              TriggerService run by the manager, with no worker, has it.
+            properties:
+              failing:
+                description: |-
+                  Failing counts the triggers that cannot start, or whose last action
+                  failed.
+                type: integer
+              lastFired:
+                description: LastFired is when any of its triggers last fired.
+                format: date-time
+                type: string
+              summary:
+                description: Summary counts the triggers, and those suspended, such
+                  as "3 (1 suspended)".
+                type: string
+              triggers:
+                items:
+                  description: TriggerStatus is one trigger's state.
+                  properties:
+                    error:
+                      description: Error is why the trigger could not be started.
+                      type: string
+                    history:
+                      description: |-
+                        History is the trigger's last five firings, newest first, those dropped
+                        included.
+                      items:
+                        description: TriggerFiring is one event that passed a trigger's
+                          filter.
+                        properties:
+                          error:
+                            type: string
+                          result:
+                            description: Result is Succeeded, Failed or Dropped.
+                            type: string
+                          time:
+                            description: Time the event was handed to the action,
+                              or dropped.
+                            format: date-time
+                            type: string
+                        required:
+                        - result
+                        - time
+                        type: object
+                      type: array
+                    lastError:
+                      type: string
+                    lastFired:
+                      format: date-time
+                      type: string
+                    lastResult:
+                      description: |-
+                        LastResult is Succeeded, Failed, or Dropped for an event refused while
+                        the last one ran or the queue was full.
+                      type: string
+                    name:
+                      type: string
+                    nextFire:
+                      format: date-time
+                      type: string
+                    observed:
+                      additionalProperties:
+                        type: string
+                      description: Observed is what a poll source last found, such
+                        as a chart version.
+                      type: object
+                    suspended:
+                      description: Suspended is true while spec.triggers[].suspend
+                        is.
+                      type: boolean
+                    waiting:
+                      description: |-
+                        Waiting says why the trigger cannot fire yet, such as a kind that is
+                        not installed.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
             type: object
         type: object
     served: true

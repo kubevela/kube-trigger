@@ -1,10 +1,9 @@
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: ActionDefinition
 metadata:
-  name: trigger-action-patch-resource
+  name: patch-resource
   namespace: vela-system
 spec:
-  type: trigger-action
   templates:
     main.cue: |
       import (

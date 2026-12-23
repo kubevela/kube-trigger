@@ -24,14 +24,13 @@ import (
 
 	"cuelang.org/go/cue"
 	"github.com/kubevela/pkg/cue/cuex"
-	"github.com/kubevela/pkg/util/template/definition"
 	"github.com/mitchellh/hashstructure/v2"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/executor"
-	"github.com/kubevela/kube-trigger/pkg/types"
 )
 
 // Job is the type of executor job.
@@ -51,7 +50,7 @@ var _ executor.Job = &Job{}
 // rendered for this event; the job's ID comes from meta as written, so jobs
 // from one trigger share it.
 func New(ctx context.Context, cli client.Client, meta v1alpha1.ActionMeta, properties *runtime.RawExtension, contextData map[string]interface{}) (*Job, error) {
-	template, err := definition.NewTemplateLoader(ctx, cli).LoadTemplate(ctx, meta.Type, definition.WithType(types.DefinitionTypeTriggerAction))
+	template, err := definition.LoadAction(ctx, cli, meta.Type)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +60,7 @@ func New(ctx context.Context, cli client.Client, meta v1alpha1.ActionMeta, prope
 	}
 	ret := Job{
 		id:         id,
-		template:   template.Compile(),
+		template:   template,
 		sourceType: meta.Type,
 		context:    contextData,
 		properties: properties,

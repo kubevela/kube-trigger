@@ -31,6 +31,7 @@ Applications do.
 - [Actions](#actions)
 - [TriggerService](#triggerservice)
 - [Configuration](#configuration)
+- [Upgrading from `Definition`](#upgrading-from-definition)
 - [Known limitations](#known-limitations)
 - [Contributing](#contributing)
 
@@ -136,9 +137,9 @@ kubectl apply -f config/definition/
 
 | Directory | What it installs |
 | --- | --- |
-| `config/crd/` | The `TriggerService`, `EventListener` and `Definition` CRDs. |
+| `config/crd/` | The `TriggerService`, `EventListener` and `ActionDefinition` CRDs. |
 | `config/manager/` | The `vela-system` namespace, the manager that turns each TriggerService into a worker, and their RBAC. |
-| `config/definition/` | The built-in [actions](#actions) and the worker template, as `Definition` objects in `vela-system`. |
+| `config/definition/` | The built-in [actions](#actions), as `ActionDefinition` objects in `vela-system`. |
 
 Apply them in this order. The definitions live in `vela-system`, which `config/manager/` creates, so on a cluster
 without KubeVela they cannot be applied first.
@@ -320,8 +321,13 @@ filter: (context.changed.status.phase & "Running") != _|_
 Test a map rather than a key inside it where the key may be removed: removing the only label drops the whole map, so
 `changed` holds `labels: null` and `context.changed.metadata.labels.tier` is absent.
 
-`metadata.resourceVersion` and `metadata.managedFields` change on every write, so `context.changed.metadata` is present
-on every update; test the fields under it that you care about.
+`metadata.resourceVersion` changes on every write, so `context.changed.metadata` is present on every update; test the
+fields under it that you care about.
+
+With the engine on (the default), what a watch caches is trimmed, and a filter or action sees the trimmed object:
+`metadata.managedFields` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are dropped, and a Secret's
+values are held as `sha256:` hashes, so `context.changed.data` still shows which keys changed but not their values.
+`--keep-secret-data` keeps the values. `--engine=false` sees objects whole, as earlier releases did.
 
 ## Actions
 
@@ -485,18 +491,17 @@ created, so set it before creating the TriggerService, or delete the worker Depl
 
 ### Writing your own action
 
-An action is a [CUE](https://cuelang.org) template in a `Definition` object. `parameter` holds the action's properties
+An action is a [CUE](https://cuelang.org) template in an `ActionDefinition` object. `parameter` holds the action's properties
 and `context` the event. The template does its work by calling a provider such as `kube.#Patch`, `kube.#Apply` or
 `kube.#Get` from `vela/kube`.
 
 ```yaml
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: ActionDefinition
 metadata:
-  name: trigger-action-label-resource
+  name: label-resource
   namespace: vela-system
 spec:
-  type: trigger-action
   templates:
     main.cue: |
       import "vela/kube"
@@ -526,7 +531,7 @@ spec:
       }
 ```
 
-The Definition is named `trigger-action-<type>` and lives in `vela-system`. Once applied, it is used like any other:
+The ActionDefinition is named as the action's `type` and lives in `vela-system`. Once applied, it is used like any other:
 
 ```yaml
 action:
@@ -565,7 +570,19 @@ spec:
         logLevel: debug
 ```
 
-For each TriggerService the manager creates, in the TriggerService's namespace:
+The manager runs every TriggerService that names no worker in its own engine (see [In the manager](#in-the-manager)):
+no Deployment, one watch per cluster and kind shared by all of them, and a status per trigger:
+
+```
+NAME          TRIGGERS          LAST FIRED   FAILING   AGE
+my-triggers   2 (1 suspended)   89s          0         96s
+```
+
+Each trigger also takes `debounce`, `cooldown`, `concurrency` (`Allow`, `Forbid`, or one after another when unset) and
+`suspend`. A worker Deployment made for the TriggerService before is deleted.
+
+The rest of this section is about workers: a TriggerService that sets `spec.worker`, or every TriggerService when the
+manager runs with `--engine=false`. For each, the manager creates, in the TriggerService's namespace:
 
 - a ConfigMap with the TriggerService's name, holding its triggers;
 - a worker Deployment with the same name, which runs them;
@@ -590,6 +607,18 @@ of that name for itself ([#86](https://github.com/kubevela/kube-trigger/issues/8
 These are read when the worker is created. To apply a change to them afterwards, delete the worker Deployment and the
 manager creates it again ([#74](https://github.com/kubevela/kube-trigger/issues/74)).
 
+### In the manager
+
+These flags of the manager tune its engine:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--engine` | `true` | Run every TriggerService that names no worker in the manager. Off, each gets a worker. |
+| `--keep-secret-data` | `false` | Keep Secret values in the watch cache. Off, each is held as its hash. |
+| `--watch-namespace` | | Watch one namespace only, for an install without cluster-wide list rights. |
+| `--engine-workers` | `4` | Actions run at once, across every TriggerService. |
+| `--action-timeout` | `1m` | How long one action may run. |
+
 ## Configuration
 
 These settings tune how actions are run. Most installations do not need to change them.
@@ -597,6 +626,18 @@ These settings tune how actions are run. Most installations do not need to chang
 Every setting is a command-line flag. Each can also be given as an environment variable: the flag's name in capitals,
 with `-` as `_`. A flag on the command line wins over the environment, which wins over the default. For a worker in a
 cluster, set the TriggerService field shown, which is read when the worker is created.
+
+### Engine
+
+Run the triggers in the shared engine: one watch per cluster and kind across every trigger, one poll per target,
+debounce and cooldown. Off, each source runs in the loop of earlier releases, which has none of these. With it on,
+`--keep-secret-data` keeps Secret values in the watch cache, which otherwise holds their hashes.
+
+Default: `true`
+
+| CLI        | ENV      | TriggerService            |
+|------------|----------|---------------------------|
+| `--engine` | `ENGINE` | Cannot be set for a worker |
 
 ### Log Level
 
@@ -630,7 +671,7 @@ Default: `5`
 
 ### Retry Delay
 
-First delay to retry actions in seconds, subsequent delay will grow exponentially, valid only when action retrying is
+First delay to retry actions in seconds, above 0; subsequent delays grow exponentially. Used only when action retrying is
 enabled.
 
 Default: `2`
@@ -700,14 +741,45 @@ Default: `true`
 |----------------------------|--------|---------------------------------------------------------------------------|
 | `--enable-cel-expressions` | `ENABLE_CEL_EXPRESSIONS` | `metadata.annotations["trigger.oam.dev/cel-expressions"]` (`"false"` opts out) |
 
+## Upgrading from `Definition`
+
+Actions were `Definition` objects (`definitions.core.oam.dev`) and are now `ActionDefinition`s, which kube-trigger
+reads alone. For this release kube-trigger copies them for you: the manager watches every action `Definition` in
+`vela-system` and writes its `ActionDefinition`, and `kubetrigger` does the same once at startup. A copy changes
+three fields:
+
+| Field | Before | After |
+| --- | --- | --- |
+| `kind` | `Definition` | `ActionDefinition` |
+| `metadata.name` | `trigger-action-label-resource` | `label-resource` |
+| `spec.type` | `trigger-action` | gone: the kind says it |
+
+- A copy keeps the `Definition`'s labels, annotations and attributes, carries the `trigger.oam.dev/migrated-from`
+  annotation, and follows later changes to any of them. Edit the `ActionDefinition` instead by removing the
+  annotation, which stops the copying.
+- An `ActionDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
+- Where `task` and `trigger-action-task` both exist, the prefixed one wins, as it did before.
+- The worker template is now part of kube-trigger, so `trigger-worker` Definitions are not copied, and
+  `spec.worker.template` is gone. A TriggerService with `spec.worker` gets kube-trigger's worker, configured by
+  `spec.worker.properties` as before.
+- The old `Definition`s stay in place, so the previous release still finds its actions on a downgrade.
+
+`config/crd/` still installs `definitions.core.oam.dev` for this release. Once your `Definition`s are rewritten as
+`ActionDefinition`s (`kubectl get definitions.core.oam.dev -n vela-system` lists what is left), delete them; the
+next release stops copying and drops the CRD. KubeVela's own definitions are other kinds and are unaffected.
+
 ## Known limitations
 
 - **Everything runs as cluster-admin.** The manager and every worker are bound to `cluster-admin`. For each namespace
   with a TriggerService, the manager adds that namespace's `kube-trigger` ServiceAccount to the `kube-trigger`
   ClusterRoleBinding, and the entry stays there after the TriggerService is deleted. Anyone who may create a
   TriggerService can therefore act as a cluster admin through its actions.
-- **A TriggerService has no status.** `kubectl get triggerservice` shows a name and an age. To see whether a trigger is
-  running and what its events led to, read the worker's log.
+- **A TriggerService run by a worker has no status.** `kubectl get triggerservice` shows a name and an age. To see
+  whether a trigger is running and what its events led to, read the worker's log. One run in the manager's engine has
+  a status per trigger.
+- **A watched object changed while no engine runs fires nothing.** An object changed during a manager restart or leader
+  handover does not fire a resource trigger, and a schedule missed in that time is not made up. A poll source catches
+  up: its first poll after the restart fires if what it finds differs from what the status recorded.
 - **Worker settings are read once.** `spec.worker.properties` and the CEL annotation take effect when the worker is
   created ([#74](https://github.com/kubevela/kube-trigger/issues/74)).
 - **A CUE filter written as a constraint on `context` keeps every event**

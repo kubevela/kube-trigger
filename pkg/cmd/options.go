@@ -24,6 +24,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
+	"github.com/kubevela/kube-trigger/pkg/engine"
 	"github.com/kubevela/kube-trigger/pkg/executor"
 )
 
@@ -42,6 +43,10 @@ type option struct {
 	Timeout        int
 
 	RegistrySize int
+	// Engine runs the triggers in the shared engine.
+	Engine bool
+	// KeepSecretData is the engine's Options.KeepSecretData.
+	KeepSecretData bool
 }
 
 const (
@@ -88,8 +93,8 @@ func (o *option) validate() error {
 	if o.MaxRetry < 0 {
 		return fmt.Errorf("%s must be greater or equal to 0", FlagMaxRetry)
 	}
-	if o.RetryDelay < 0 {
-		return fmt.Errorf("%s must be greater or equal to 0", FlagRetryDelay)
+	if o.RetryDelay <= 0 {
+		return fmt.Errorf("%s must be greater than 0", FlagRetryDelay)
 	}
 	if o.Timeout <= 0 {
 		return fmt.Errorf("%s must be greater than 0", FlagTimeout)
@@ -106,5 +111,21 @@ func (o *option) getExecutorConfig() executor.Config {
 		RetryJobAfterFailure: o.ActionRetry,
 		PerWorkerQPS:         o.PerWorkerQPS,
 		Timeout:              time.Second * time.Duration(o.Timeout),
+	}
+}
+
+// engineOptions are the engine's options for these flags, with clusters
+// reached through clients.
+func (o *option) engineOptions(clients engine.ClusterClients) engine.Options {
+	return engine.Options{
+		Clients:        clients,
+		KeepSecretData: o.KeepSecretData,
+		Workers:        o.Workers,
+		QueueSize:      o.QueueSize,
+		PerWorkerQPS:   o.PerWorkerQPS,
+		Timeout:        time.Second * time.Duration(o.Timeout),
+		RetryFailed:    o.ActionRetry,
+		MaxRetries:     o.MaxRetry,
+		RetryDelay:     time.Second * time.Duration(o.RetryDelay),
 	}
 }

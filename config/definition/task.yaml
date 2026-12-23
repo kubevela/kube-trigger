@@ -1,10 +1,9 @@
 apiVersion: core.oam.dev/v1alpha1
-kind: Definition
+kind: ActionDefinition
 metadata:
   name: task
   namespace: vela-system
 spec:
-  type: trigger-action
   templates:
     # create a Job resource as an action in the same namespace as the source (by default)
     main.cue: |

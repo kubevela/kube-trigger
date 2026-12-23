@@ -1,5 +1,5 @@
 /*
-Copyright 2023 The KubeVela Authors.
+Copyright 2026 The KubeVela Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -16,11 +16,10 @@ limitations under the License.
 SPDX-License-Identifier: Apache-2.0
 */
 
-package types
+package engine
 
-const (
-	// DefinitionTypeTriggerAction .
-	DefinitionTypeTriggerAction = "trigger-action"
-	// DefinitionTypeTriggerWorker .
-	DefinitionTypeTriggerWorker = "trigger-worker"
+import (
+	// A cronjob source's timeZone is loaded by name, and the distroless
+	// images that run the engine have no zoneinfo, so the database is built in.
+	_ "time/tzdata"
 )

@@ -19,7 +19,6 @@ SPDX-License-Identifier: Apache-2.0
 package triggerservice
 
 import (
-	"os"
 	"testing"
 
 	"cuelang.org/go/cue"
@@ -27,7 +26,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/yaml"
 
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 )
@@ -61,17 +59,9 @@ func TestCELExpressionsFor(t *testing.T) {
 	}
 }
 
-// workerArgs renders the default worker template's container args.
+// workerArgs renders the worker template's container args.
 func workerArgs(t *testing.T, triggerService map[string]string) []string {
-	b, err := os.ReadFile("../../config/definition/default.yaml")
-	require.NoError(t, err)
-	var def struct {
-		Spec struct {
-			Templates map[string]string `json:"templates"`
-		} `json:"spec"`
-	}
-	require.NoError(t, yaml.Unmarshal(b, &def))
-	v := cuecontext.New().CompileString(def.Spec.Templates["main.cue"])
+	v := cuecontext.New().CompileString(workerTemplate)
 	v = v.FillPath(cue.ParsePath("triggerService"), triggerService)
 	var args []string
 	require.NoError(t, v.LookupPath(cue.ParsePath("deployment.spec.template.spec.containers[0].args")).Decode(&args))

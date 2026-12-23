@@ -12,6 +12,24 @@ rules:
   - get
   - update
 - apiGroups:
+  - core.oam.dev
+  resources:
+  - actiondefinitions
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - core.oam.dev
+  resources:
+  - definitions
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - standard.oam.dev
   resources:
   - kubetriggerconfigs
