@@ -195,11 +195,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if n, err := definition.MigrateAll(ctx, cli); err != nil {
-		return errors.Wrap(err, "cannot copy Definitions to ActionDefinitions")
-	} else if n > 0 {
-		logrus.Infof("copied %d Definitions to ActionDefinitions", n)
-	}
+	copyDefinitions(ctx, cli)
 
 	// Create registries for Sources
 	sourceReg := sourceregistry.NewWithBuiltinSources()
@@ -249,6 +245,20 @@ var configOwner = engine.Owner{Kind: "Config", Name: "kube-trigger"}
 
 // runEngine runs triggers in an engine until ctx ends. A trigger that cannot
 // start is logged, and the rest run.
+// copyDefinitions copies the action Definitions in vela-system to
+// ActionDefinitions. A failure is logged, not fatal: the copy is a convenience
+// the manager also makes, and a ServiceAccount that may not read Definitions or
+// write ActionDefinitions still runs the actions it can load.
+func copyDefinitions(ctx context.Context, cli crclient.Client) {
+	n, err := definition.MigrateAll(ctx, cli)
+	if err != nil {
+		logrus.Warnf("cannot copy Definitions to ActionDefinitions: %s", err)
+	}
+	if n > 0 {
+		logrus.Infof("copied %d Definitions to ActionDefinitions", n)
+	}
+}
+
 func runEngine(ctx context.Context, cli crclient.Client, triggers []v1alpha1.TriggerMeta) error {
 	clusters, err := k8sresourcewatcher.NewMultiClustersGetter(k8sresourcewatcher.MultiClusterConfigType)
 	if err != nil {

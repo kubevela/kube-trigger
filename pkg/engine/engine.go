@@ -21,6 +21,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"reflect"
 	"slices"
@@ -53,7 +54,9 @@ type Engine struct {
 	polls  *pollPool
 	cron   *cron.Cron
 	exe    *executor.Executor
-	queue  workqueue.TypedInterface[*firing]
+	// queues hold firings to filter, one per dispatch worker; a trigger's
+	// firings all go to one, so they are filtered in the order they came.
+	queues []workqueue.TypedInterface[*firing]
 
 	mu     sync.Mutex
 	owners map[string]map[string]*trigger
@@ -132,8 +135,10 @@ func New(opts Options) (*Engine, error) {
 		logger: logrus.WithField("engine", "trigger"),
 		cron:   cron.New(),
 		exe:    exe,
-		queue:  workqueue.NewTyped[*firing](),
 		owners: map[string]map[string]*trigger{},
+	}
+	for i := 0; i < opts.DispatchWorkers; i++ {
+		e.queues = append(e.queues, workqueue.NewTyped[*firing]())
 	}
 	e.pool = newWatchPool(&e.opts, e.fromWatch)
 	e.polls = newPollPool(logrus.WithField("engine", "poll-pool"), e.fromPoll, e.changed)
@@ -145,15 +150,17 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.pool.start(ctx)
 	e.polls.start(ctx)
 	e.cron.Start()
-	for i := 0; i < e.opts.DispatchWorkers; i++ {
+	for _, q := range e.queues {
 		go func() {
-			for e.dispatchNext(ctx) {
+			for e.dispatchNext(ctx, q) {
 			}
 		}()
 	}
 	go func() {
 		<-ctx.Done()
-		e.queue.ShutDown()
+		for _, q := range e.queues {
+			q.ShutDown()
+		}
 	}()
 	e.exe.RunJobs(ctx)
 	<-e.cron.Stop().Done()
@@ -165,6 +172,8 @@ func (e *Engine) NeedLeaderElection() bool { return true }
 
 // Sync makes o's triggers the ones given. A trigger whose source is unchanged
 // keeps its watch or schedule, and takes the new filter and action in place.
+// Sync and Remove for one owner must not run at once, as a controller's
+// reconciles of one object never do.
 func (e *Engine) Sync(o Owner, triggers []Trigger) error {
 	compiled := make(map[string]*compiledFilter, len(triggers))
 	for _, t := range triggers {
@@ -357,7 +366,7 @@ func (e *Engine) Status(o Owner) []TriggerStatus {
 func (e *Engine) Polls() map[string]int { return e.polls.stats() }
 
 func (e *Engine) fromPoll(s *pollSub, previous, data map[string]interface{}) {
-	e.queue.Add(&firing{t: s.t, ctx: pollContext(s.kind, s.key, previous, data)})
+	e.enqueue(&firing{t: s.t, ctx: pollContext(s.kind, s.key, previous, data)})
 	e.changed(s.t.owner)
 }
 
@@ -390,7 +399,7 @@ func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Ob
 	window := t.spec.Debounce
 	if window <= 0 {
 		t.mu.Unlock()
-		e.queue.Add(&firing{t: t, ctx: c})
+		e.enqueue(&firing{t: t, ctx: c})
 		return
 	}
 	key := s.cluster + "/" + obj.GetNamespace() + "/" + obj.GetName()
@@ -401,7 +410,7 @@ func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Ob
 		t.mu.Lock()
 		delete(t.debounce, key)
 		t.mu.Unlock()
-		e.queue.Add(&firing{t: t, ctx: c})
+		e.enqueue(&firing{t: t, ctx: c})
 	})
 	t.mu.Unlock()
 }
@@ -422,7 +431,7 @@ func (e *Engine) Emit(o Owner, kind, event string, data interface{}) {
 	}
 	e.mu.Unlock()
 	for _, t := range fire {
-		e.queue.Add(&firing{t: t, ctx: ownerContext(kind, event, data)})
+		e.enqueue(&firing{t: t, ctx: ownerContext(kind, event, data)})
 	}
 }
 
@@ -436,16 +445,23 @@ type CronEvent struct {
 func (e *Engine) fromSchedule(t *trigger, s ScheduleSource) func() {
 	return func() {
 		ev := CronEvent{Schedule: s.Schedule, TimeZone: s.TimeZone, TimeFired: metav1.Now()}
-		e.queue.Add(&firing{t: t, ctx: cronContext(ev)})
+		e.enqueue(&firing{t: t, ctx: cronContext(ev)})
 	}
 }
 
-func (e *Engine) dispatchNext(ctx context.Context) bool {
-	f, quit := e.queue.Get()
+// enqueue queues f on its trigger's queue.
+func (e *Engine) enqueue(f *firing) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(f.t.owner.String() + "/" + f.t.name))
+	e.queues[h.Sum32()%uint32(len(e.queues))].Add(f)
+}
+
+func (e *Engine) dispatchNext(ctx context.Context, q workqueue.TypedInterface[*firing]) bool {
+	f, quit := q.Get()
 	if quit {
 		return false
 	}
-	defer e.queue.Done(f)
+	defer q.Done(f)
 	e.fire(ctx, f.t, f.ctx)
 	return true
 }

@@ -218,3 +218,33 @@ func TestCheckRefusesWhatCanNeverFire(t *testing.T) {
 	}
 	require.NoError(t, Check(watch(func(t *Trigger) { t.Source.Resource.Events = []rwtypes.EventType{"create", "update", "delete"} })))
 }
+
+// A serial trigger runs its actions in the order its events came, however
+// many dispatch workers filter them.
+func TestASerialTriggerKeepsTheOrderOfItsEvents(t *testing.T) {
+	f := newFixture(t, Options{DispatchWorkers: 8})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	var mu sync.Mutex
+	var got []int
+	record := ActionFunc(func(_ context.Context, ev Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, ev.Context["data"].(map[string]interface{})["n"].(int))
+		return nil
+	})
+	tr := ownerTrigger("ordered", nil, record)
+	tr.Filter = `context.data.n >= 0`
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	const events = 200
+	for n := 0; n < events; n++ {
+		f.engine.Emit(o, "application", "running", map[string]interface{}{"n": n})
+	}
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got) == events
+	}, 10*time.Second, 10*time.Millisecond)
+	for n := range got {
+		require.Equal(t, n, got[n], "event %d ran out of order", n)
+	}
+}

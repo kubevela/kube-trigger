@@ -238,7 +238,8 @@ type Options struct {
 	// KeepSecretData keeps Secret values in the watch cache. Off, each value is
 	// replaced by its hash, so filters can still see that data changed.
 	KeepSecretData bool
-	// DispatchWorkers run filters; default 4.
+	// DispatchWorkers run filters; default 4. One trigger's events are all
+	// filtered by one of them, in the order they came.
 	DispatchWorkers int
 	// Workers, QueueSize, PerWorkerQPS and Timeout configure the executor
 	// that runs actions; zero takes the defaults.

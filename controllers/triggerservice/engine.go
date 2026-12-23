@@ -129,7 +129,9 @@ func (r *Reconciler) reconcileInEngine(ctx context.Context, ts *standardv1alpha1
 		}
 		triggers = append(triggers, t)
 	}
-	// A worker made before the engine goes first, so no trigger fires twice.
+	// A worker made before the engine is deleted first. Its pod may still run
+	// for its termination grace period, so a firing in those seconds can run
+	// in both.
 	if err := r.deleteWorkers(ctx, ts); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -187,7 +189,7 @@ func (r *Reconciler) deleteWorkers(ctx context.Context, ts *standardv1alpha1.Tri
 	}
 	for i := range workers.Items {
 		w := &workers.Items[i]
-		if !metav1.IsControlledBy(w, ts) {
+		if !ownedBy(w, ts) {
 			continue
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, w)); err != nil {
@@ -196,6 +198,17 @@ func (r *Reconciler) deleteWorkers(ctx context.Context, ts *standardv1alpha1.Tri
 		logger.Infof("deleted worker %s/%s: TriggerService %s now runs in the manager", w.Namespace, w.Name, ts.Name)
 	}
 	return nil
+}
+
+// ownedBy matches the ownerReference createWorker writes, which marks no
+// controller, by the TriggerService's UID.
+func ownedBy(w metav1.Object, ts *standardv1alpha1.TriggerService) bool {
+	for _, ref := range w.GetOwnerReferences() {
+		if ref.UID == ts.UID && ref.Kind == standardv1alpha1.TriggerServiceKind {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Reconciler) writeStatus(ctx context.Context, ts *standardv1alpha1.TriggerService, names []string, failed map[int]string) error {

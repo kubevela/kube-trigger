@@ -39,6 +39,7 @@ import (
 
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
+	"github.com/kubevela/kube-trigger/controllers/utils"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 )
 
@@ -121,22 +122,34 @@ func TestABadTriggerIsReportedAndTheOthersRun(t *testing.T) {
 
 func TestAWorkerFromBeforeTheEngineIsDeleted(t *testing.T) {
 	ts := triggerService(nil, onSecret("", "record"))
-	isController := true
-	worker := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "team-a", Name: "redeploy", Labels: map[string]string{triggerNameLabel: "redeploy"},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: standardv1alpha1.GroupVersion.String(), Kind: ownerKind,
-			Name: "redeploy", UID: "uid-1", Controller: &isController}},
-	}}
+	worker := oldWorker(ts)
 	someoneElses := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "team-a", Name: "lookalike", Labels: map[string]string{triggerNameLabel: "redeploy"},
 	}}
-	r := newEngineReconciler(t, ts, worker, someoneElses)
+	earlier := triggerService(nil, onSecret("", "record"))
+	earlier.UID = "uid-0"
+	anEarlierOnes := oldWorker(earlier)
+	anEarlierOnes.Name = "from-a-deleted-trigger-service"
+	r := newEngineReconciler(t, ts, worker, someoneElses, anEarlierOnes)
 	require.NoError(t, reconcile(t, r, ts))
 
 	workers := &appsv1.DeploymentList{}
 	require.NoError(t, r.List(context.Background(), workers))
-	require.Len(t, workers.Items, 1)
-	require.Equal(t, "lookalike", workers.Items[0].Name, "only the TriggerService's own worker goes")
+	var left []string
+	for _, w := range workers.Items {
+		left = append(left, w.Name)
+	}
+	require.ElementsMatch(t, []string{"lookalike", "from-a-deleted-trigger-service"}, left,
+		"only the TriggerService's own worker goes")
+}
+
+// oldWorker is a worker Deployment marked as createWorker marks it.
+func oldWorker(ts *standardv1alpha1.TriggerService) *appsv1.Deployment {
+	w := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: ts.Namespace, Name: ts.Name, Labels: map[string]string{triggerNameLabel: ts.Name},
+	}}
+	utils.SetOwnerReference(w, ts)
+	return w
 }
 
 func TestAWorkerTakesTheTriggersOutOfTheEngine(t *testing.T) {

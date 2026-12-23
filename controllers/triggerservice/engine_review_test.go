@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,12 +65,7 @@ func TestAFailedTriggerKeepsWhatStatusRecorded(t *testing.T) {
 
 func TestTheOldWorkerGoesBeforeTheEngineRuns(t *testing.T) {
 	ts := triggerService(nil, onSecret("", "record"))
-	isController := true
-	worker := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "team-a", Name: "redeploy", Labels: map[string]string{triggerNameLabel: "redeploy"},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: standardv1alpha1.GroupVersion.String(), Kind: ownerKind,
-			Name: "redeploy", UID: "uid-1", Controller: &isController}},
-	}}
+	worker := oldWorker(ts)
 	r := newEngineReconciler(t, ts, worker)
 	// A worker that cannot be deleted keeps the triggers out of the engine.
 	r.Client = deleteRefused{r.Client}
