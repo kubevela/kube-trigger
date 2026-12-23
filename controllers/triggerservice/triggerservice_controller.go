@@ -20,6 +20,7 @@ package triggerservice
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"strconv"
 
@@ -49,7 +50,6 @@ import (
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 	"github.com/kubevela/kube-trigger/controllers/utils"
-	"github.com/kubevela/kube-trigger/pkg/definition"
 	"github.com/kubevela/kube-trigger/pkg/engine"
 )
 
@@ -160,8 +160,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
+// workerTemplate renders a TriggerService's worker Deployment and its roles.
+//
+//go:embed worker.cue
+var workerTemplate string
+
 func (r *Reconciler) createWorker(ctx context.Context, ts *standardv1alpha1.TriggerService) error {
-	templateName := "default"
 	opts := make([]cuex.CompileOption, 0)
 	triggerService := map[string]string{
 		"name":      ts.Name,
@@ -171,16 +175,9 @@ func (r *Reconciler) createWorker(ctx context.Context, ts *standardv1alpha1.Trig
 	triggerService["celExpressions"] = strconv.FormatBool(r.celExpressionsFor(ts))
 	opts = append(opts, cuex.WithExtraData("triggerService", triggerService))
 	if ts.Spec.Worker != nil {
-		if ts.Spec.Worker.Template != "" {
-			templateName = ts.Spec.Worker.Template
-		}
 		opts = append(opts, cuex.WithExtraData("parameter", ts.Spec.Worker.Properties))
 	}
-	template, err := definition.Load(ctx, r.Client, corev1alpha1.TypeWorker, templateName)
-	if err != nil {
-		return err
-	}
-	v, err := cuex.CompileStringWithOptions(ctx, template, opts...)
+	v, err := cuex.CompileStringWithOptions(ctx, workerTemplate, opts...)
 	if err != nil {
 		return err
 	}
@@ -305,7 +302,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&standardv1alpha1.TriggerService{}, builder.WithPredicates(
 			predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
-		Watches(&corev1alpha1.TriggerDefinition{}, handler.EnqueueRequestsFromMapFunc(r.usersOf))
+		Watches(&corev1alpha1.ActionDefinition{}, handler.EnqueueRequestsFromMapFunc(r.usersOf))
 	if r.Engine != nil {
 		r.statusEvents = make(chan event.GenericEvent, 1024)
 		r.notices = newNotices()

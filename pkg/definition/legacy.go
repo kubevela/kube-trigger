@@ -37,63 +37,58 @@ import (
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 )
 
-// LegacyGVK is the generic Definition kube-trigger read before TriggerDefinition.
+// LegacyGVK is the generic Definition kube-trigger read before ActionDefinition.
 var LegacyGVK = schema.GroupVersionKind{Group: "core.oam.dev", Version: "v1alpha1", Kind: "Definition"}
 
-// MigratedFrom names the Definition a TriggerDefinition was copied from.
+// MigratedFrom names the Definition an ActionDefinition was copied from.
 const MigratedFrom = "trigger.oam.dev/migrated-from"
 
 // lastAppliedConfig is kubectl's record of the object it applied, which for a
 // copy would describe the Definition.
 const lastAppliedConfig = "kubectl.kubernetes.io/last-applied-configuration"
 
-// legacyTypes maps a Definition's type to a TriggerDefinition's, with the
-// prefix its name may carry.
-var legacyTypes = map[string]struct {
-	typ    corev1alpha1.TriggerDefinitionType
-	prefix string
-}{
-	"trigger-action": {corev1alpha1.TypeAction, "trigger-action-"},
-	"trigger-worker": {corev1alpha1.TypeWorker, "trigger-worker-"},
-}
+// legacyType is the type of the Definitions that are actions, and
+// legacyPrefix the prefix their names may carry. Worker Definitions are not
+// copied: the worker template is kube-trigger's own.
+const (
+	legacyType   = "trigger-action"
+	legacyPrefix = "trigger-action-"
+)
 
 // Migration is what Migrate did with one Definition.
 type Migration string
 
 const (
-	// Skipped is a Definition kube-trigger never read: another namespace or type.
+	// Skipped is a Definition that is not an action in vela-system.
 	Skipped Migration = "skipped"
-	// Created is a Definition copied to a new TriggerDefinition.
+	// Created is a Definition copied to a new ActionDefinition.
 	Created Migration = "created"
 	// Updated is a Definition whose copy took its changes.
 	Updated Migration = "updated"
 	// Unchanged is a Definition its copy already matches.
 	Unchanged Migration = "unchanged"
-	// Kept is a Definition whose name a TriggerDefinition it did not make
-	// already has; that TriggerDefinition is left as it is.
+	// Kept is a Definition whose name an ActionDefinition it did not make
+	// already has; that ActionDefinition is left as it is.
 	Kept Migration = "kept"
 )
 
-// Migrate copies old, a Definition, to the TriggerDefinition kube-trigger now
-// reads: its name without the trigger-action- or trigger-worker- prefix, and
-// its type as action or worker. A TriggerDefinition it did not copy is never
-// changed, and a prefixed name takes the copy from an unprefixed one, as the
+// Migrate copies old, an action Definition, to the ActionDefinition
+// kube-trigger now reads: its name without the trigger-action- prefix. An
+// ActionDefinition it did not copy is never changed, and a prefixed name takes the copy from an unprefixed one, as the
 // old lookup tried it first. old itself is left in place.
 func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructured) (Migration, error) {
 	if old.GetNamespace() != Namespace {
 		return Skipped, nil
 	}
-	typ, _, _ := unstructured.NestedString(old.Object, "spec", "type")
-	legacy, ok := legacyTypes[typ]
-	if !ok {
+	if typ, _, _ := unstructured.NestedString(old.Object, "spec", "type"); typ != legacyType {
 		return Skipped, nil
 	}
 	templates, _, err := unstructured.NestedStringMap(old.Object, "spec", "templates")
 	if err != nil {
 		return Skipped, fmt.Errorf("definition %s: templates: %w", old.GetName(), err)
 	}
-	name := strings.TrimPrefix(old.GetName(), legacy.prefix)
-	spec := corev1alpha1.TriggerDefinitionSpec{Type: legacy.typ, Templates: templates}
+	name := strings.TrimPrefix(old.GetName(), legacyPrefix)
+	spec := corev1alpha1.ActionDefinitionSpec{Templates: templates}
 	if attrs, found, err := unstructured.NestedFieldNoCopy(old.Object, "spec", "attributes"); err == nil && found && attrs != nil {
 		raw, err := json.Marshal(attrs)
 		if err != nil {
@@ -102,11 +97,11 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 		spec.Attributes = &runtime.RawExtension{Raw: raw}
 	}
 
-	cur := &corev1alpha1.TriggerDefinition{}
+	cur := &corev1alpha1.ActionDefinition{}
 	err = cli.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, cur)
 	switch {
 	case apierrors.IsNotFound(err):
-		td := &corev1alpha1.TriggerDefinition{Spec: spec}
+		td := &corev1alpha1.ActionDefinition{Spec: spec}
 		td.Namespace, td.Name = Namespace, name
 		td.Labels = maps.Clone(old.GetLabels())
 		td.Annotations = copiedAnnotations(old)
@@ -118,9 +113,7 @@ func Migrate(ctx context.Context, cli client.Client, old *unstructured.Unstructu
 		return Skipped, err
 	}
 	from, copied := cur.Annotations[MigratedFrom]
-	if !copied || cur.Spec.Type != legacy.typ {
-		// Written by hand, or an action and a worker of one name: the first
-		// copy keeps it.
+	if !copied {
 		return Kept, nil
 	}
 	// A prefixed name outranks the unprefixed one it was copied from.
@@ -154,8 +147,8 @@ func copiedAnnotations(old *unstructured.Unstructured) map[string]string {
 	return a
 }
 
-func equalSpec(a, b corev1alpha1.TriggerDefinitionSpec) bool {
-	return a.Type == b.Type && maps.Equal(a.Templates, b.Templates) && equalJSON(a.Attributes, b.Attributes)
+func equalSpec(a, b corev1alpha1.ActionDefinitionSpec) bool {
+	return maps.Equal(a.Templates, b.Templates) && equalJSON(a.Attributes, b.Attributes)
 }
 
 func equalJSON(a, b *runtime.RawExtension) bool {
@@ -176,7 +169,7 @@ func decodeJSON(raw []byte) (interface{}, error) {
 }
 
 // MigrateAll copies every Definition in vela-system, reporting how many
-// TriggerDefinitions it wrote. With no Definition CRD installed there is
+// ActionDefinitions it wrote. With no Definition CRD installed there is
 // nothing to copy.
 func MigrateAll(ctx context.Context, cli client.Client) (int, error) {
 	list := &unstructured.UnstructuredList{}
@@ -192,7 +185,7 @@ func MigrateAll(ctx context.Context, cli client.Client) (int, error) {
 	written := 0
 	for _, pass := range []bool{false, true} {
 		for i := range items {
-			if hasLegacyPrefix(items[i].GetName()) != pass {
+			if strings.HasPrefix(items[i].GetName(), legacyPrefix) != pass {
 				continue
 			}
 			m, err := Migrate(ctx, cli, &items[i])
@@ -205,13 +198,4 @@ func MigrateAll(ctx context.Context, cli client.Client) (int, error) {
 		}
 	}
 	return written, nil
-}
-
-func hasLegacyPrefix(name string) bool {
-	for _, l := range legacyTypes {
-		if strings.HasPrefix(name, l.prefix) {
-			return true
-		}
-	}
-	return false
 }

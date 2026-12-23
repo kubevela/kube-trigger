@@ -16,7 +16,7 @@ limitations under the License.
 SPDX-License-Identifier: Apache-2.0
 */
 
-// Package definition reads the templates of TriggerDefinitions.
+// Package definition reads the templates of ActionDefinitions.
 package definition
 
 import (
@@ -29,28 +29,24 @@ import (
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 )
 
-// Namespace is where TriggerDefinitions are read from.
+// Namespace is where ActionDefinitions are read from.
 const Namespace = "vela-system"
 
-// mainTemplate is the template a TriggerDefinition runs.
+// mainTemplate is the template an ActionDefinition runs.
 const mainTemplate = "main.cue"
 
-// Load returns the main template of the TriggerDefinition called name, which
-// must be of type typ.
-func Load(ctx context.Context, cli client.Reader, typ corev1alpha1.TriggerDefinitionType, name string) (string, error) {
-	def := &corev1alpha1.TriggerDefinition{}
+// LoadAction returns the main template of the ActionDefinition called name.
+func LoadAction(ctx context.Context, cli client.Reader, name string) (string, error) {
+	def := &corev1alpha1.ActionDefinition{}
 	if err := cli.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, def); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", fmt.Errorf("no TriggerDefinition %s in %s", name, Namespace)
+			return "", fmt.Errorf("no ActionDefinition %s in %s", name, Namespace)
 		}
 		return "", err
 	}
-	if def.Spec.Type != typ {
-		return "", fmt.Errorf("TriggerDefinition %s is of type %s, not %s", name, def.Spec.Type, typ)
-	}
 	t, ok := def.Spec.Templates[mainTemplate]
 	if !ok {
-		return "", fmt.Errorf("TriggerDefinition %s has no %s", name, mainTemplate)
+		return "", fmt.Errorf("ActionDefinition %s has no %s", name, mainTemplate)
 	}
 	return t, nil
 }

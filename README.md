@@ -137,9 +137,9 @@ kubectl apply -f config/definition/
 
 | Directory | What it installs |
 | --- | --- |
-| `config/crd/` | The `TriggerService`, `EventListener` and `TriggerDefinition` CRDs. |
+| `config/crd/` | The `TriggerService`, `EventListener` and `ActionDefinition` CRDs. |
 | `config/manager/` | The `vela-system` namespace, the manager that turns each TriggerService into a worker, and their RBAC. |
-| `config/definition/` | The built-in [actions](#actions) and the worker template, as `TriggerDefinition` objects in `vela-system`. |
+| `config/definition/` | The built-in [actions](#actions), as `ActionDefinition` objects in `vela-system`. |
 
 Apply them in this order. The definitions live in `vela-system`, which `config/manager/` creates, so on a cluster
 without KubeVela they cannot be applied first.
@@ -491,18 +491,17 @@ created, so set it before creating the TriggerService, or delete the worker Depl
 
 ### Writing your own action
 
-An action is a [CUE](https://cuelang.org) template in a `TriggerDefinition` object. `parameter` holds the action's properties
+An action is a [CUE](https://cuelang.org) template in an `ActionDefinition` object. `parameter` holds the action's properties
 and `context` the event. The template does its work by calling a provider such as `kube.#Patch`, `kube.#Apply` or
 `kube.#Get` from `vela/kube`.
 
 ```yaml
 apiVersion: core.oam.dev/v1alpha1
-kind: TriggerDefinition
+kind: ActionDefinition
 metadata:
   name: label-resource
   namespace: vela-system
 spec:
-  type: action
   templates:
     main.cue: |
       import "vela/kube"
@@ -532,7 +531,7 @@ spec:
       }
 ```
 
-The TriggerDefinition is named as the action's `type` and lives in `vela-system`. Once applied, it is used like any other:
+The ActionDefinition is named as the action's `type` and lives in `vela-system`. Once applied, it is used like any other:
 
 ```yaml
 action:
@@ -744,28 +743,29 @@ Default: `true`
 
 ## Upgrading from `Definition`
 
-Actions and worker templates were `Definition` objects (`definitions.core.oam.dev`) and are now `TriggerDefinition`s,
-which kube-trigger reads alone. For this release kube-trigger copies them for you: the manager watches every
-`Definition` in `vela-system` and writes its `TriggerDefinition`, and `kubetrigger` does the same once at startup. A
-copy changes three fields:
+Actions were `Definition` objects (`definitions.core.oam.dev`) and are now `ActionDefinition`s, which kube-trigger
+reads alone. For this release kube-trigger copies them for you: the manager watches every action `Definition` in
+`vela-system` and writes its `ActionDefinition`, and `kubetrigger` does the same once at startup. A copy changes
+three fields:
 
 | Field | Before | After |
 | --- | --- | --- |
-| `kind` | `Definition` | `TriggerDefinition` |
+| `kind` | `Definition` | `ActionDefinition` |
 | `metadata.name` | `trigger-action-label-resource` | `label-resource` |
-| `spec.type` | `trigger-action`, `trigger-worker` | `action`, `worker` |
+| `spec.type` | `trigger-action` | gone: the kind says it |
 
 - A copy keeps the `Definition`'s labels, annotations and attributes, carries the `trigger.oam.dev/migrated-from`
-  annotation, and follows later changes to any of them. Edit the
-  `TriggerDefinition` instead by removing the annotation, which stops the copying.
-- A `TriggerDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
+  annotation, and follows later changes to any of them. Edit the `ActionDefinition` instead by removing the
+  annotation, which stops the copying.
+- An `ActionDefinition` you wrote yourself is never overwritten; the manager logs the `Definition` it left alone.
 - Where `task` and `trigger-action-task` both exist, the prefixed one wins, as it did before.
-- An action and a worker that end up with one name (`trigger-action-default`, `trigger-worker-default`) can't both
-  be copied: the first keeps it, and the manager logs the other, which needs renaming by hand.
+- The worker template is now part of kube-trigger, so `trigger-worker` Definitions are not copied, and
+  `spec.worker.template` is gone. A TriggerService with `spec.worker` gets kube-trigger's worker, configured by
+  `spec.worker.properties` as before.
 - The old `Definition`s stay in place, so the previous release still finds its actions on a downgrade.
 
 `config/crd/` still installs `definitions.core.oam.dev` for this release. Once your `Definition`s are rewritten as
-`TriggerDefinition`s (`kubectl get definitions.core.oam.dev -n vela-system` lists what is left), delete them; the
+`ActionDefinition`s (`kubectl get definitions.core.oam.dev -n vela-system` lists what is left), delete them; the
 next release stops copying and drops the CRD. KubeVela's own definitions are other kinds and are unaffected.
 
 ## Known limitations

@@ -23,33 +23,19 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// TriggerDefinitionType says what a TriggerDefinition's template is for.
-// +kubebuilder:validation:Enum=action;worker
-type TriggerDefinitionType string
-
-const (
-	// TypeAction is an action a trigger runs, named by its action's type.
-	TypeAction TriggerDefinitionType = "action"
-	// TypeWorker renders the worker Deployment of a TriggerService that names
-	// a worker.
-	TypeWorker TriggerDefinitionType = "worker"
-)
-
-// TriggerDefinition is a CUE template kube-trigger runs: an action or a
-// worker, found by its name in vela-system.
+// ActionDefinition is the CUE template of an action a trigger runs, found by
+// its name, the action's type, in vela-system.
 // +kubebuilder:object:root=true
-// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-type TriggerDefinition struct {
+type ActionDefinition struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec TriggerDefinitionSpec `json:"spec"`
+	Spec ActionDefinitionSpec `json:"spec"`
 }
 
-// TriggerDefinitionSpec is a TriggerDefinition's type and templates.
-type TriggerDefinitionSpec struct {
-	Type TriggerDefinitionType `json:"type"`
+// ActionDefinitionSpec is an ActionDefinition's templates.
+type ActionDefinitionSpec struct {
 	// Templates by file name; main.cue is the one run.
 	Templates map[string]string `json:"templates"`
 	// +optional
@@ -60,9 +46,9 @@ type TriggerDefinitionSpec struct {
 
 // +kubebuilder:object:root=true
 
-// TriggerDefinitionList is a list of TriggerDefinitions.
-type TriggerDefinitionList struct {
+// ActionDefinitionList is a list of ActionDefinitions.
+type ActionDefinitionList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []TriggerDefinition `json:"items"`
+	Items           []ActionDefinition `json:"items"`
 }

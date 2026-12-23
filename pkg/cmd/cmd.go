@@ -196,9 +196,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	if n, err := definition.MigrateAll(ctx, cli); err != nil {
-		return errors.Wrap(err, "cannot copy Definitions to TriggerDefinitions")
+		return errors.Wrap(err, "cannot copy Definitions to ActionDefinitions")
 	} else if n > 0 {
-		logrus.Infof("copied %d Definitions to TriggerDefinitions", n)
+		logrus.Infof("copied %d Definitions to ActionDefinitions", n)
 	}
 
 	// Create registries for Sources

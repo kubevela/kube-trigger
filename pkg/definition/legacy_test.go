@@ -50,29 +50,24 @@ func migrationClient(t *testing.T, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 }
 
-func triggerDef(t *testing.T, cli client.Client, name string) *corev1alpha1.TriggerDefinition {
+func actionDef(t *testing.T, cli client.Client, name string) *corev1alpha1.ActionDefinition {
 	t.Helper()
-	td := &corev1alpha1.TriggerDefinition{}
+	td := &corev1alpha1.ActionDefinition{}
 	require.NoError(t, cli.Get(context.Background(), client.ObjectKey{Namespace: Namespace, Name: name}, td))
 	return td
 }
 
-func TestMigrateCopiesUnderTheNewNameAndType(t *testing.T) {
+func TestMigrateCopiesUnderTheNewName(t *testing.T) {
 	cli := migrationClient(t)
 	ctx := context.Background()
-	for _, c := range []struct {
-		old, typ, name string
-		want           corev1alpha1.TriggerDefinitionType
-	}{
-		{"trigger-action-patch-resource", "trigger-action", "patch-resource", corev1alpha1.TypeAction},
-		{"trigger-worker-default", "trigger-worker", "default", corev1alpha1.TypeWorker},
-		{"task", "trigger-action", "task", corev1alpha1.TypeAction},
+	for _, c := range []struct{ old, name string }{
+		{"trigger-action-patch-resource", "patch-resource"},
+		{"task", "task"},
 	} {
-		m, err := Migrate(ctx, cli, legacy(Namespace, c.old, c.typ, "x: 1"))
+		m, err := Migrate(ctx, cli, legacy(Namespace, c.old, "trigger-action", "x: 1"))
 		require.NoError(t, err)
 		require.Equal(t, Created, m, c.old)
-		td := triggerDef(t, cli, c.name)
-		require.Equal(t, c.want, td.Spec.Type)
+		td := actionDef(t, cli, c.name)
 		require.Equal(t, "x: 1", td.Spec.Templates["main.cue"])
 		require.Equal(t, c.old, td.Annotations[MigratedFrom])
 	}
@@ -89,16 +84,16 @@ func TestMigrateFollowsChangesToWhatItCopied(t *testing.T) {
 	m, err = Migrate(ctx, cli, legacy(Namespace, "trigger-action-x", "trigger-action", "v: 2"))
 	require.NoError(t, err)
 	require.Equal(t, Updated, m)
-	require.Equal(t, "v: 2", triggerDef(t, cli, "x").Spec.Templates["main.cue"])
+	require.Equal(t, "v: 2", actionDef(t, cli, "x").Spec.Templates["main.cue"])
 }
 
-func TestMigrateNeverTouchesATriggerDefinitionItDidNotCopy(t *testing.T) {
-	mine := def(Namespace, "patch-resource", corev1alpha1.TypeAction, map[string]string{"main.cue": "mine: true"})
+func TestMigrateNeverTouchesAnActionDefinitionItDidNotCopy(t *testing.T) {
+	mine := def(Namespace, "patch-resource", map[string]string{"main.cue": "mine: true"})
 	cli := migrationClient(t, mine)
 	m, err := Migrate(context.Background(), cli, legacy(Namespace, "trigger-action-patch-resource", "trigger-action", "old: true"))
 	require.NoError(t, err)
 	require.Equal(t, Kept, m)
-	require.Equal(t, "mine: true", triggerDef(t, cli, "patch-resource").Spec.Templates["main.cue"])
+	require.Equal(t, "mine: true", actionDef(t, cli, "patch-resource").Spec.Templates["main.cue"])
 }
 
 func TestAPrefixedNameOutranksAnUnprefixedOne(t *testing.T) {
@@ -111,7 +106,7 @@ func TestAPrefixedNameOutranksAnUnprefixedOne(t *testing.T) {
 			_, err := Migrate(ctx, cli, d.DeepCopy())
 			require.NoError(t, err)
 		}
-		td := triggerDef(t, cli, "task")
+		td := actionDef(t, cli, "task")
 		require.Equal(t, "prefixed: true", td.Spec.Templates["main.cue"])
 		require.Equal(t, "trigger-action-task", td.Annotations[MigratedFrom])
 	}
@@ -122,12 +117,13 @@ func TestMigrateSkipsWhatKubeTriggerNeverRead(t *testing.T) {
 	for _, d := range []*unstructured.Unstructured{
 		legacy("team-a", "trigger-action-x", "trigger-action", ""),
 		legacy(Namespace, "something-else", "component", ""),
+		legacy(Namespace, "trigger-worker-default", "trigger-worker", ""),
 	} {
 		m, err := Migrate(context.Background(), cli, d)
 		require.NoError(t, err)
 		require.Equal(t, Skipped, m)
 	}
-	list := &corev1alpha1.TriggerDefinitionList{}
+	list := &corev1alpha1.ActionDefinitionList{}
 	require.NoError(t, cli.List(context.Background(), list))
 	require.Empty(t, list.Items)
 }
@@ -139,9 +135,8 @@ func TestMigrateAll(t *testing.T) {
 		legacy(Namespace, "trigger-worker-default", "trigger-worker", "w: 1"))
 	n, err := MigrateAll(context.Background(), cli)
 	require.NoError(t, err)
-	require.Equal(t, 3, n, "task twice, the prefixed one last, and the worker")
-	require.Equal(t, "prefixed: true", triggerDef(t, cli, "task").Spec.Templates["main.cue"])
-	require.Equal(t, corev1alpha1.TypeWorker, triggerDef(t, cli, "default").Spec.Type)
+	require.Equal(t, 2, n, "task twice, the prefixed one last; the worker is not copied")
+	require.Equal(t, "prefixed: true", actionDef(t, cli, "task").Spec.Templates["main.cue"])
 
 	n, err = MigrateAll(context.Background(), cli)
 	require.NoError(t, err)
@@ -159,22 +154,6 @@ func TestMigrateAllWithNoDefinitionCRD(t *testing.T) {
 	require.Zero(t, n)
 }
 
-func TestAnActionAndAWorkerOfOneNameDoNotOverwriteEachOther(t *testing.T) {
-	ctx := context.Background()
-	action := legacy(Namespace, "trigger-action-default", "trigger-action", "action: true")
-	worker := legacy(Namespace, "trigger-worker-default", "trigger-worker", "worker: true")
-	for _, order := range [][]*unstructured.Unstructured{{action, worker}, {worker, action}} {
-		cli := migrationClient(t)
-		first, err := Migrate(ctx, cli, order[0].DeepCopy())
-		require.NoError(t, err)
-		require.Equal(t, Created, first)
-		second, err := Migrate(ctx, cli, order[1].DeepCopy())
-		require.NoError(t, err)
-		require.Equal(t, Kept, second)
-		require.Equal(t, order[0].GetName(), triggerDef(t, cli, "default").Annotations[MigratedFrom])
-	}
-}
-
 func TestACopyKeepsAttributesAndAnnotations(t *testing.T) {
 	old := legacy(Namespace, "trigger-action-x", "trigger-action", "x: 1")
 	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"owner": "team-a"}, "spec", "attributes"))
@@ -185,7 +164,7 @@ func TestACopyKeepsAttributesAndAnnotations(t *testing.T) {
 	cli := migrationClient(t)
 	_, err := Migrate(context.Background(), cli, old)
 	require.NoError(t, err)
-	td := triggerDef(t, cli, "x")
+	td := actionDef(t, cli, "x")
 	require.JSONEq(t, `{"owner":"team-a"}`, string(td.Spec.Attributes.Raw))
 	require.Equal(t, "a", td.Annotations["team"])
 	require.NotContains(t, td.Annotations, lastAppliedConfig, "kubectl's record describes the Definition")
@@ -194,7 +173,7 @@ func TestACopyKeepsAttributesAndAnnotations(t *testing.T) {
 	m, err := Migrate(context.Background(), cli, old)
 	require.NoError(t, err)
 	require.Equal(t, Updated, m)
-	require.JSONEq(t, `{"owner":"team-b"}`, string(triggerDef(t, cli, "x").Spec.Attributes.Raw))
+	require.JSONEq(t, `{"owner":"team-b"}`, string(actionDef(t, cli, "x").Spec.Attributes.Raw))
 }
 
 func TestACopyFollowsLabelsAndLargeNumbers(t *testing.T) {
@@ -210,7 +189,7 @@ func TestACopyFollowsLabelsAndLargeNumbers(t *testing.T) {
 	m, err := Migrate(ctx, cli, old)
 	require.NoError(t, err)
 	require.Equal(t, Updated, m, "a label change")
-	require.Equal(t, "b", triggerDef(t, cli, "x").Labels["team"])
+	require.Equal(t, "b", actionDef(t, cli, "x").Labels["team"])
 
 	require.NoError(t, unstructured.SetNestedField(old.Object, map[string]interface{}{"id": int64(9007199254740992)}, "spec", "attributes"))
 	m, err = Migrate(ctx, cli, old)

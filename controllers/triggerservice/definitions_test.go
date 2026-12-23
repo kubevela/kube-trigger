@@ -26,31 +26,24 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
-	standardv1alpha1 "github.com/kubevela/kube-trigger/api/v1alpha1"
 )
 
-func TestATriggerDefinitionReconcilesTheTriggerServicesThatNameIt(t *testing.T) {
+func TestAnActionDefinitionReconcilesTheTriggerServicesThatNameIt(t *testing.T) {
 	usesLabel := triggerService(nil, onSecret("", "label"))
 	usesLabel.Name = "uses-label"
 	usesOther := triggerService(nil, onSecret("", "other"))
 	usesOther.Name = "uses-other"
-	withWorker := triggerService(&standardv1alpha1.Worker{}, onSecret("", "other"))
-	withWorker.Name = "with-worker"
-	r := newEngineReconciler(t, usesLabel, usesOther, withWorker)
-	td := func(ns, name string, typ corev1alpha1.TriggerDefinitionType) *corev1alpha1.TriggerDefinition {
-		return &corev1alpha1.TriggerDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Spec: corev1alpha1.TriggerDefinitionSpec{Type: typ}}
+	r := newEngineReconciler(t, usesLabel, usesOther)
+	ad := func(ns, name string) *corev1alpha1.ActionDefinition {
+		return &corev1alpha1.ActionDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 	}
-	names := func(td *corev1alpha1.TriggerDefinition) []string {
+	names := func(ad *corev1alpha1.ActionDefinition) []string {
 		var n []string
-		for _, req := range r.usersOf(context.Background(), td) {
+		for _, req := range r.usersOf(context.Background(), ad) {
 			n = append(n, req.Name)
 		}
 		return n
 	}
-	require.Equal(t, []string{"uses-label"}, names(td("vela-system", "label", corev1alpha1.TypeAction)))
-	require.Equal(t, []string{"with-worker"}, names(td("vela-system", "default", corev1alpha1.TypeWorker)))
-	require.Equal(t, []string{"with-worker"}, names(td("vela-system", "default", corev1alpha1.TypeAction)),
-		"a type change reaches what named it as the other type")
-	require.Empty(t, names(td("team-a", "label", corev1alpha1.TypeAction)), "only vela-system is read")
+	require.Equal(t, []string{"uses-label"}, names(ad("vela-system", "label")))
+	require.Empty(t, names(ad("team-a", "label")), "only vela-system is read")
 }

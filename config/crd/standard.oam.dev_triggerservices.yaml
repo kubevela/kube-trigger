@@ -128,13 +128,14 @@ spec:
                   type: object
                 type: array
               worker:
-                description: Worker defines the config of the worker
+                description: |-
+                  Worker runs the TriggerService's triggers in a Deployment of its own, from
+                  kube-trigger's worker template.
                 properties:
                   properties:
+                    description: Properties are the worker template's parameters.
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
-                  template:
-                    type: string
                 type: object
             required:
             - triggers

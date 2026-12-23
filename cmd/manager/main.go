@@ -134,7 +134,7 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "legacy-definition")
 		os.Exit(1)
 	} else if watching {
-		setupLog.Info("copying Definitions in vela-system to TriggerDefinitions")
+		setupLog.Info("copying Definitions in vela-system to ActionDefinitions")
 	}
 	//+kubebuilder:scaffold:builder
 

@@ -172,9 +172,10 @@ type Source struct {
 	Properties *runtime.RawExtension `json:"properties"`
 }
 
-// Worker defines the config of the worker
+// Worker runs the TriggerService's triggers in a Deployment of its own, from
+// kube-trigger's worker template.
 type Worker struct {
-	Template string `json:"template,omitempty"`
+	// Properties are the worker template's parameters.
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Properties *runtime.RawExtension `json:"properties,omitempty"`
 }

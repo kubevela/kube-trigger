@@ -49,9 +49,8 @@ func TestReconcileCopiesADefinition(t *testing.T) {
 
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: definition.Namespace, Name: "trigger-action-label"}})
 	require.NoError(t, err)
-	td := &corev1alpha1.TriggerDefinition{}
+	td := &corev1alpha1.ActionDefinition{}
 	require.NoError(t, cli.Get(ctx, client.ObjectKey{Namespace: definition.Namespace, Name: "label"}, td))
-	require.Equal(t, corev1alpha1.TypeAction, td.Spec.Type)
 
 	_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: definition.Namespace, Name: "gone"}})
 	require.NoError(t, err, "a deleted Definition is nothing to copy")

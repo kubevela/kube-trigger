@@ -30,41 +30,30 @@ import (
 	"github.com/kubevela/kube-trigger/pkg/definition"
 )
 
-// usersOf lists the TriggerServices that name a TriggerDefinition, so one
-// applied or changed after them is picked up.
+// usersOf lists the TriggerServices whose actions name an ActionDefinition,
+// so one applied or changed after them is picked up.
 func (r *Reconciler) usersOf(ctx context.Context, o client.Object) []ctrl.Request {
-	td, ok := o.(*corev1alpha1.TriggerDefinition)
-	if !ok || td.Namespace != definition.Namespace {
+	ad, ok := o.(*corev1alpha1.ActionDefinition)
+	if !ok || ad.Namespace != definition.Namespace {
 		return nil
 	}
 	list := &standardv1alpha1.TriggerServiceList{}
 	if err := r.List(ctx, list); err != nil {
-		log.FromContext(ctx).Error(err, "cannot list the TriggerServices that may name a TriggerDefinition", "triggerDefinition", td.Name)
+		log.FromContext(ctx).Error(err, "cannot list the TriggerServices that may name an ActionDefinition", "actionDefinition", ad.Name)
 		return nil
 	}
 	var reqs []ctrl.Request
 	for i := range list.Items {
-		if uses(&list.Items[i], td) {
+		if uses(&list.Items[i], ad) {
 			reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
 	return reqs
 }
 
-// uses matches by name alone, whatever td's type, so a TriggerService that
-// named it as the other type also sees it change.
-func uses(ts *standardv1alpha1.TriggerService, td *corev1alpha1.TriggerDefinition) bool {
-	if ts.Spec.Worker != nil {
-		name := ts.Spec.Worker.Template
-		if name == "" {
-			name = "default"
-		}
-		if name == td.Name {
-			return true
-		}
-	}
+func uses(ts *standardv1alpha1.TriggerService, ad *corev1alpha1.ActionDefinition) bool {
 	for _, t := range ts.Spec.Triggers {
-		if t.Action.Type == td.Name {
+		if t.Action.Type == ad.Name {
 			return true
 		}
 	}

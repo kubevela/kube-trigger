@@ -4,20 +4,17 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: triggerdefinitions.core.oam.dev
+  name: actiondefinitions.core.oam.dev
 spec:
   group: core.oam.dev
   names:
-    kind: TriggerDefinition
-    listKind: TriggerDefinitionList
-    plural: triggerdefinitions
-    singular: triggerdefinition
+    kind: ActionDefinition
+    listKind: ActionDefinitionList
+    plural: actiondefinitions
+    singular: actiondefinition
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.type
-      name: Type
-      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -25,8 +22,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          TriggerDefinition is a CUE template kube-trigger runs: an action or a
-          worker, found by its name in vela-system.
+          ActionDefinition is the CUE template of an action a trigger runs, found by
+          its name, the action's type, in vela-system.
         properties:
           apiVersion:
             description: |-
@@ -46,7 +43,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: TriggerDefinitionSpec is a TriggerDefinition's type and templates.
+            description: ActionDefinitionSpec is an ActionDefinition's templates.
             properties:
               attributes:
                 nullable: true
@@ -57,16 +54,8 @@ spec:
                   type: string
                 description: Templates by file name; main.cue is the one run.
                 type: object
-              type:
-                description: TriggerDefinitionType says what a TriggerDefinition's
-                  template is for.
-                enum:
-                - action
-                - worker
-                type: string
             required:
             - templates
-            - type
             type: object
         required:
         - spec

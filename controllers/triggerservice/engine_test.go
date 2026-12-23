@@ -48,9 +48,9 @@ func newEngineReconciler(t *testing.T, objs ...client.Object) *Reconciler {
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, standardv1alpha1.AddToScheme(scheme))
 	require.NoError(t, corev1alpha1.AddToScheme(scheme))
-	action := &corev1alpha1.TriggerDefinition{
+	action := &corev1alpha1.ActionDefinition{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "vela-system", Name: "record"},
-		Spec: corev1alpha1.TriggerDefinitionSpec{Type: corev1alpha1.TypeAction, Templates: map[string]string{
+		Spec: corev1alpha1.ActionDefinitionSpec{Templates: map[string]string{
 			"main.cue": "parameter: {message: *\"\" | string}",
 		}},
 	}

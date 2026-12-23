@@ -17,7 +17,7 @@ SPDX-License-Identifier: Apache-2.0
 */
 
 // Package legacydefinition copies the Definitions kube-trigger read before
-// TriggerDefinition, for the release that still installs both CRDs.
+// ActionDefinition, for the release that still installs both CRDs.
 package legacydefinition
 
 import (
@@ -34,14 +34,14 @@ import (
 	"github.com/kubevela/kube-trigger/pkg/definition"
 )
 
-// Reconciler copies each Definition in vela-system to its TriggerDefinition
+// Reconciler copies each Definition in vela-system to its ActionDefinition
 // as it is created or changed.
 type Reconciler struct {
 	client.Client
 }
 
 //+kubebuilder:rbac:groups=core.oam.dev,resources=definitions,verbs=get;list;watch
-//+kubebuilder:rbac:groups=core.oam.dev,resources=triggerdefinitions,verbs=get;list;watch;create;update
+//+kubebuilder:rbac:groups=core.oam.dev,resources=actiondefinitions,verbs=get;list;watch;create;update
 
 // Reconcile copies one Definition.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -56,9 +56,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	switch m {
 	case definition.Created, definition.Updated:
-		log.FromContext(ctx).Info("copied Definition to TriggerDefinition", "definition", old.GetName(), "result", m)
+		log.FromContext(ctx).Info("copied Definition to ActionDefinition", "definition", old.GetName(), "result", m)
 	case definition.Kept:
-		log.FromContext(ctx).Info("TriggerDefinition of this name already exists, Definition not copied", "definition", old.GetName())
+		log.FromContext(ctx).Info("ActionDefinition of this name already exists, Definition not copied", "definition", old.GetName())
 	}
 	return ctrl.Result{}, nil
 }
